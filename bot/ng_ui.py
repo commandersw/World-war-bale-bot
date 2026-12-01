@@ -359,51 +359,97 @@ def extract_message_media(message) -> tuple[str | None, str | None, str]:
         caption = str(caption).strip()
     except Exception:
         caption = ""
-    # photo
-    photos = getattr(message, "photos", None) or getattr(message, "photo", None)
-    if photos:
+
+    def _fid(obj):
+        if obj is None:
+            return None
+        if isinstance(obj, (list, tuple)):
+            for x in obj:
+                f = _fid(x)
+                if f:
+                    return f
+            return None
+        for attr in ("file_id", "id", "media_file_id", "fileId"):
+            v = getattr(obj, attr, None)
+            if v:
+                return str(v)
+        if isinstance(obj, dict):
+            for k in ("file_id", "id", "media_file_id", "fileId"):
+                if obj.get(k):
+                    return str(obj[k])
+        return None
+
+    # photo (various bale/telegram-like shapes)
+    for attr in ("photos", "photo", "Photo", "photosizes", "photo_sizes"):
+        photos = getattr(message, attr, None)
+        if not photos:
+            continue
         try:
             items = list(photos) if not isinstance(photos, (str, bytes)) else [photos]
         except Exception:
             items = [photos]
+        # pick last (usually largest)
         best = None
         for ph in items:
-            fid = getattr(ph, "file_id", None) or getattr(ph, "id", None)
-            if fid:
-                best = str(fid)
+            best = _fid(ph) or best
         if best:
             return "photo", best, caption
-    # video
-    video = getattr(message, "video", None) or getattr(message, "videos", None)
-    if video:
-        if isinstance(video, (list, tuple)) and video:
-            video = video[0]
-        fid = getattr(video, "file_id", None) or getattr(video, "id", None)
+
+    for attr, typ in (
+        ("video", "video"),
+        ("videos", "video"),
+        ("animation", "animation"),
+        ("animations", "animation"),
+        ("gif", "animation"),
+        ("sticker", "photo"),
+    ):
+        obj = getattr(message, attr, None)
+        if not obj:
+            continue
+        fid = _fid(obj)
         if fid:
-            return "video", str(fid), caption
-    # animation / gif
-    anim = getattr(message, "animation", None) or getattr(message, "gif", None) or getattr(message, "animations", None)
-    if anim:
-        if isinstance(anim, (list, tuple)) and anim:
-            anim = anim[0]
-        fid = getattr(anim, "file_id", None) or getattr(anim, "id", None)
-        if fid:
-            return "animation", str(fid), caption
-    # document fallback (gif/image/video)
+            return typ, fid, caption
+
     doc = getattr(message, "document", None) or getattr(message, "documents", None)
     if doc:
-        if isinstance(doc, (list, tuple)) and doc:
-            doc = doc[0]
-        fid = getattr(doc, "file_id", None) or getattr(doc, "id", None)
+        fid = _fid(doc)
         mime = str(getattr(doc, "mime_type", None) or getattr(doc, "mime", None) or "").lower()
         name = str(getattr(doc, "file_name", None) or getattr(doc, "name", None) or "").lower()
+        if isinstance(doc, (list, tuple)) and doc:
+            d0 = doc[0]
+            fid = fid or _fid(d0)
+            mime = str(getattr(d0, "mime_type", None) or mime or "").lower()
+            name = str(getattr(d0, "file_name", None) or name or "").lower()
         if fid:
             if "gif" in mime or name.endswith(".gif"):
-                return "animation", str(fid), caption
+                return "animation", fid, caption
             if mime.startswith("video") or name.endswith((".mp4", ".mov", ".webm")):
-                return "video", str(fid), caption
+                return "video", fid, caption
             if mime.startswith("image") or name.endswith((".jpg", ".jpeg", ".png", ".webp")):
-                return "photo", str(fid), caption
+                return "photo", fid, caption
+            return "photo", fid, caption
+
+    # deep scan attachment-like attrs
+    for attr in dir(message):
+        if attr.startswith("_"):
+            continue
+        low = attr.lower()
+        if not any(k in low for k in ("photo", "video", "anim", "gif", "document", "media", "file")):
+            continue
+        try:
+            obj = getattr(message, attr)
+        except Exception:
+            continue
+        fid = _fid(obj)
+        if not fid:
+            continue
+        if "video" in low:
+            return "video", fid, caption
+        if "anim" in low or "gif" in low:
+            return "animation", fid, caption
+        if "photo" in low or "image" in low:
+            return "photo", fid, caption
+
     return None, None, caption
 
 

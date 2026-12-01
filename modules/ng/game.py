@@ -3572,7 +3572,22 @@ class Game:
 
 
     # ---------- statements ----------
+    def format_statement_payload(self, text: str, media_type: str | None = None, media_file_id: str | None = None) -> tuple[str, dict]:
+        """Build activity summary + meta for statement publish (media-safe)."""
+        text = str(text or "")
+        meta = {}
+        mt = (media_type or "").strip().lower() or None
+        mf = (media_file_id or "").strip() or None
+        if mt == "gif":
+            mt = "animation"
+        if mt and mf:
+            meta = {"media_type": mt, "media_file_id": mf}
+            # Use a delimiter that won't appear in file ids splitting issues: first line marker
+            text = f"<<media:{mt}|{mf}>>" + chr(10) + text
+        return text, meta
+
     async def ensure_statement_media_schema(self) -> None:
+
         for stmt in (
             "ALTER TABLE ng_statements ADD COLUMN media_type TEXT",
             "ALTER TABLE ng_statements ADD COLUMN media_file_id TEXT",
@@ -3621,10 +3636,9 @@ class Game:
                 (sid, code, pid, body[:2000], now, media_type, media_file_id),
             )
             text = "🇺🇳 بیانیه رسمی سازمان ملل" + chr(10) + chr(10) + body[:2000]
-            if media_type and media_file_id:
-                text = f"<<media:{media_type}:{media_file_id}>>" + chr(10) + text
+            text, meta = self.format_statement_payload(text, media_type, media_file_id)
             # only one group delivery path (pin queue) — avoid double post
-            await self.log_activity("group_pin_statement", text, UN_CODE, pid)
+            await self.log_activity("group_pin_statement", text, UN_CODE, pid, meta=meta)
             return "✅ بیانیه سازمان ملل منتشر شد و برای پین در گروه اصلی صف شد."
         try:
             await self.db.execute(
@@ -3674,10 +3688,9 @@ class Game:
                 text = "🇺🇳 بیانیه رسمی سازمان ملل" + chr(10) + chr(10) + str(s["body"])
                 mt = (s.get("media_type") or "").strip()
                 mf = (s.get("media_file_id") or "").strip()
-                if mt and mf:
-                    text = f"<<media:{mt}:{mf}>>" + chr(10) + text
+                text, meta = self.format_statement_payload(text, mt, mf)
                 # one path only: group_log_loop sends and pins
-                await self.log_activity("group_pin_statement", text, UN_CODE, actor)
+                await self.log_activity("group_pin_statement", text, UN_CODE, actor, meta=meta)
                 return "✅ بیانیه سازمان ملل منتشر و برای پین صف شد."
             name = (c or {}).get("name_fa") or s["country_code"]
             leader = (c or {}).get("leader_fa") or "رهبر"
@@ -3688,9 +3701,8 @@ class Game:
             )
             mt = (s.get("media_type") or "").strip()
             mf = (s.get("media_file_id") or "").strip()
-            if mt and mf:
-                text = f"<<media:{mt}:{mf}>>" + chr(10) + text
-            await self.broadcast_log("statement", text)
+            text, meta = self.format_statement_payload(text, mt, mf)
+            await self.broadcast_log("statement", text, meta=meta)
             return text
         return "بیانیه رد شد."
 
@@ -5173,13 +5185,17 @@ class Game:
         )
 
     async def log_activity(self, kind: str, summary: str, country=None, player_id=None, meta=None):
+        meta = dict(meta or {})
+        # Keep media markers intact (file_id must not be truncated away)
+        sum_text = str(summary or "")
+        limit = 4000 if (meta.get("media_file_id") or sum_text.startswith("<<media:")) else 2000
         nid = await self.db.fetchrow("SELECT COALESCE(MAX(id),0)+1 AS id FROM ng_activity")
         await self.db.execute(
             "INSERT INTO ng_activity (id, kind, country_code, player_id, summary, created_at, meta_json) VALUES ($1,$2,$3,$4,$5,$6,$7)",
             (
-                int(nid["id"]), kind, country, player_id, summary[:500],
+                int(nid["id"]), kind, country, player_id, sum_text[:limit],
                 datetime.now(timezone.utc).isoformat(),
-                json.dumps(meta or {}, ensure_ascii=False),
+                json.dumps(meta, ensure_ascii=False),
             ),
         )
 
@@ -5205,19 +5221,19 @@ class Game:
                 continue
         return n
 
-    async def broadcast_log(self, kind: str, text: str) -> None:
+    async def broadcast_log(self, kind: str, text: str, meta: dict | None = None) -> None:
         """Queue log; actual Bale send is done by bot layer if group configured."""
-        meta = await self.db.fetchrow("SELECT * FROM world_meta WHERE id=1")
+        row = await self.db.fetchrow("SELECT * FROM world_meta WHERE id=1")
         flags = self._default_logs()
-        if meta and meta.get("log_flags_json"):
+        if row and row.get("log_flags_json"):
             try:
-                flags.update(json.loads(meta["log_flags_json"]))
+                flags.update(json.loads(row["log_flags_json"]))
             except Exception:
                 pass
         if not flags.get(kind, True):
             return
         # store as activity for group publisher
-        await self.log_activity("group_" + kind, text)
+        await self.log_activity("group_" + kind, text, meta=meta)
 
 
     async def country_label(self, code: str | None) -> str:

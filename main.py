@@ -149,52 +149,98 @@ async def group_log_loop(game: Game, bot):
                         media_type = None
                         media_file_id = None
                         body_text = text
-                        if text.startswith("<<media:") and ">>" in text:
+                        # Prefer media from meta_json (reliable)
+                        try:
+                            import json as _json
+                            meta_raw = r.get("meta_json")
+                            meta = {}
+                            if isinstance(meta_raw, dict):
+                                meta = meta_raw
+                            elif meta_raw:
+                                meta = _json.loads(meta_raw)
+                            media_type = (meta.get("media_type") or "").strip().lower() or None
+                            media_file_id = (meta.get("media_file_id") or "").strip() or None
+                            if media_type == "gif":
+                                media_type = "animation"
+                        except Exception:
+                            media_type = None
+                            media_file_id = None
+                        # Fallback: parse summary marker <<media:type|fileid>>
+                        if (not media_file_id) and text.startswith("<<media:") and ">>" in text:
                             try:
                                 head, body_text = text.split(">>", 1)
                                 body_text = body_text.lstrip("\n")
-                                parts = head[len("<<media:"):].split(":", 2)
-                                media_type = (parts[0] or "").strip().lower()
-                                media_file_id = (parts[1] if len(parts) > 1 else "").strip()
+                                rest = head[len("<<media:"):]
+                                if "|" in rest:
+                                    media_type, media_file_id = rest.split("|", 1)
+                                else:
+                                    # legacy colon form: type:fileid (fileid may contain colons)
+                                    media_type, media_file_id = rest.split(":", 1)
+                                media_type = (media_type or "").strip().lower()
+                                media_file_id = (media_file_id or "").strip()
                                 if media_type == "gif":
                                     media_type = "animation"
                             except Exception:
                                 media_type = None
                                 media_file_id = None
                                 body_text = text
+                        elif media_file_id and text.startswith("<<media:") and ">>" in text:
+                            try:
+                                _, body_text = text.split(">>", 1)
+                                body_text = body_text.lstrip("\n")
+                            except Exception:
+                                body_text = text
                         try:
+                            caption = (body_text or "")[:1024]
                             if media_type and media_file_id:
-                                caption = (body_text or "")[:1024]
-                                if media_type == "photo" and hasattr(bot, "send_photo"):
-                                    try:
-                                        from bale import InputFile
-                                        msg = await bot.send_photo(chat, InputFile(str(media_file_id)), caption=caption)
-                                    except Exception:
+                                sent = False
+                                # Try several Bale-compatible ways to resend by file_id
+                                attempts = []
+                                if media_type == "photo":
+                                    attempts = ["send_photo"]
+                                elif media_type == "video":
+                                    attempts = ["send_video"]
+                                elif media_type in ("animation", "gif"):
+                                    attempts = ["send_animation", "send_video", "send_document"]
+                                else:
+                                    attempts = ["send_document", "send_photo"]
+                                for method_name in attempts:
+                                    fn = getattr(bot, method_name, None)
+                                    if not callable(fn):
+                                        continue
+                                    for payload in (media_file_id,):
                                         try:
-                                            msg = await bot.send_photo(chat, str(media_file_id), caption=caption)
+                                            try:
+                                                from bale import InputFile
+                                                payload_obj = InputFile(str(payload))
+                                            except Exception:
+                                                payload_obj = str(payload)
+                                            if method_name == "send_photo":
+                                                msg = await fn(chat, payload_obj, caption=caption)
+                                            elif method_name == "send_video":
+                                                msg = await fn(chat, payload_obj, caption=caption)
+                                            elif method_name == "send_animation":
+                                                msg = await fn(chat, payload_obj, caption=caption)
+                                            elif method_name == "send_document":
+                                                msg = await fn(chat, payload_obj, caption=caption)
+                                            else:
+                                                msg = await fn(chat, payload_obj, caption=caption)
+                                            if msg is not None:
+                                                sent = True
+                                                break
                                         except Exception:
-                                            log.exception("send_photo media")
+                                            log.exception(
+                                                "media send failed method=%s chat=%s",
+                                                method_name, chat,
+                                            )
                                             msg = None
-                                elif media_type == "video" and hasattr(bot, "send_video"):
-                                    try:
-                                        from bale import InputFile
-                                        msg = await bot.send_video(chat, InputFile(str(media_file_id)), caption=caption)
-                                    except Exception:
-                                        try:
-                                            msg = await bot.send_video(chat, str(media_file_id), caption=caption)
-                                        except Exception:
-                                            log.exception("send_video media")
-                                            msg = None
-                                elif media_type in ("animation", "gif") and hasattr(bot, "send_animation"):
-                                    try:
-                                        from bale import InputFile
-                                        msg = await bot.send_animation(chat, InputFile(str(media_file_id)), caption=caption)
-                                    except Exception:
-                                        try:
-                                            msg = await bot.send_animation(chat, str(media_file_id), caption=caption)
-                                        except Exception:
-                                            log.exception("send_animation media")
-                                            msg = None
+                                    if sent:
+                                        break
+                                if not sent:
+                                    log.warning(
+                                        "statement media failed type=%s fid_len=%s; fallback text",
+                                        media_type, len(media_file_id or ""),
+                                    )
                             if msg is None and hasattr(bot, "send_message"):
                                 msg = await bot.send_message(chat, (body_text or text)[:3500])
                         except Exception:
