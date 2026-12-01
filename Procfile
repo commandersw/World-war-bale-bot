@@ -1,2 +1,2 @@
-worker: cd world-war && python main.py
-web: cd world-war && python main.py
+worker: python main.py
+web: python main.py
