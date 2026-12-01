@@ -625,6 +625,208 @@ class Game:
             log.info("created staff country %s", code)
 
 
+
+    async def ensure_train_schema(self) -> None:
+        try:
+            await self.db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ng_train_requests (
+                    id INTEGER PRIMARY KEY,
+                    admin_id BIGINT NOT NULL,
+                    player_id BIGINT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+        except Exception:
+            log.exception("ensure_train_schema")
+
+    async def is_staff_or_owner(self, pid: int) -> bool:
+        if self.is_owner(int(pid)):
+            return True
+        try:
+            adm = getattr(self, "admin_sys", None)
+            if adm:
+                st = await adm.get_staff(int(pid))
+                if st and str(st.get("rank") or "").strip():
+                    return True
+        except Exception:
+            log.exception("is_staff_or_owner")
+        return False
+
+    async def staff_chat_targets(self) -> list:
+        """Admin/staff announcement targets (log group + main group)."""
+        out = []
+        try:
+            lg = await self.get_log_group()
+            if lg:
+                out.append(lg)
+        except Exception:
+            pass
+        try:
+            main = await self.get_main_group()
+            if main and main not in out:
+                out.append(main)
+        except Exception:
+            pass
+        if getattr(self, "log_group_id", None) and str(self.log_group_id) not in [str(x) for x in out]:
+            out.append(self.log_group_id)
+        if getattr(self, "group_id", None) and str(self.group_id) not in [str(x) for x in out]:
+            out.append(self.group_id)
+        return out
+
+    async def notify_new_player_signup(self, pid: int, username=None, display=None) -> None:
+        """Announce first-time registration to staff groups."""
+        uname = (username or "").strip().lstrip("@")
+        mention = f"@{uname}" if uname else "—"
+        nl = chr(10)
+        text = (
+            "---------" + nl
+            + "یک پلیر جدید در ربات ثبتنام کرد" + nl
+            + f"ایدی پلیر {mention}" + nl
+            + f"ایدی عددی پلیر {int(pid)} می‌باشد" + nl + nl
+            + "(برای اموزش دادن به او در گروه بنویس t1 یا T1 این فقط برای نمایش به بقیه اعضای گروهه که شما این مورد رو هندل می‌کنید)" + nl
+            + "برای ارسال درخواست آموزش به پلیر در پیوی ربات بنویس : t ایدی او یا ایدی عددی او" + nl
+            + f"مثال : t {int(pid)}"
+            + (f" یا t @{uname}" if uname else "")
+            + nl + "--------"
+        )
+        try:
+            await self.log_activity("group_staff_alert", text, player_id=int(pid))
+        except Exception:
+            log.exception("new player activity")
+        bot = getattr(self, "_bot_ref", None) or getattr(self, "bot", None)
+        if bot and hasattr(bot, "send_message"):
+            for chat in await self.staff_chat_targets():
+                try:
+                    await bot.send_message(chat, text)
+                except Exception:
+                    log.exception("new player notify chat=%s", chat)
+            try:
+                for oid in await self.all_owner_ids():
+                    try:
+                        await bot.send_message(int(oid), text)
+                    except Exception:
+                        pass
+            except Exception:
+                log.exception("new player owner dm")
+
+    async def resolve_player_ref(self, token: str) -> dict | None:
+        """Resolve @username or numeric id to player row."""
+        token = (token or "").strip()
+        if not token:
+            return None
+        token = token.lstrip("@")
+        # numeric
+        try:
+            digits = token.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+            if digits.isdigit():
+                pid = int(digits)
+                row = await self.db.fetchrow("SELECT * FROM ng_players WHERE player_id=$1", (pid,))
+                if row:
+                    return dict(row)
+                return {"player_id": pid, "username": None, "display_name": None}
+        except Exception:
+            pass
+        row = await self.db.fetchrow(
+            "SELECT * FROM ng_players WHERE lower(username)=lower($1)", (token,)
+        )
+        return dict(row) if row else None
+
+    async def send_train_invite(self, admin_id: int, player_token: str) -> str:
+        if not await self.is_staff_or_owner(int(admin_id)):
+            raise GameError("فقط ادمین‌ها/استاف می‌توانند درخواست آموزش بفرستند.")
+        await self.ensure_train_schema()
+        pl = await self.resolve_player_ref(player_token)
+        if not pl:
+            raise GameError("بازیکن یافت نشد. ایدی عددی یا @یوزرنیم را درست وارد کنید.")
+        pid = int(pl["player_id"])
+        if pid == int(admin_id):
+            raise GameError("نمی‌توانید برای خودتان درخواست آموزش بفرستید.")
+        bot = getattr(self, "_bot_ref", None) or getattr(self, "bot", None)
+        if not bot or not hasattr(bot, "send_message"):
+            raise GameError("ربات برای ارسال پیوی در دسترس نیست.")
+        nid = await self.db.fetchrow("SELECT COALESCE(MAX(id),0)+1 AS id FROM ng_train_requests")
+        rid = int(nid["id"])
+        now = datetime.now(timezone.utc).isoformat()
+        await self.db.execute(
+            "INSERT INTO ng_train_requests (id, admin_id, player_id, status, created_at) VALUES ($1,$2,$3,'pending',$4)",
+            (rid, int(admin_id), pid, now),
+        )
+        uname = (pl.get("username") or "").strip()
+        display = (pl.get("display_name") or uname or str(pid)).strip()
+        body = (
+            f"سلام! {display} خیلی خوش اومدی به ربات امیدوارم لحظات خوبی را در کنار ما داشته باشی!"
+            + chr(10) + chr(10)
+            + "آیا دوست داری آموزش جدا و کامل یاد بگیری؟"
+        )
+        # inline keyboard via components - use bale style like rest of project
+        try:
+            from bot.ng_ui import ik
+        except Exception:
+            ik = None
+        rows = [[("✅ بله", f"ng:train:yes:{rid}"), ("❌ خیر", f"ng:train:no:{rid}")]]
+        kb = None
+        try:
+            from bot.ng_ui import ik as _ik
+            kb = _ik(rows)
+        except Exception:
+            kb = None
+        try:
+            await bot.send_message(pid, body, components=kb)
+        except TypeError:
+            try:
+                await bot.send_message(pid, body, reply_markup=kb)
+            except Exception:
+                await bot.send_message(pid, body)
+        except Exception as e:
+            log.exception("train invite send")
+            raise GameError(f"ارسال به پیوی بازیکن ناموفق بود: {e}")
+        who = f"@{uname}" if uname else str(pid)
+        return f"✅ درخواست آموزش برای {who} ({pid}) ارسال شد."
+
+    async def answer_train_request(self, player_id: int, req_id: int, accept: bool) -> str:
+        await self.ensure_train_schema()
+        row = await self.db.fetchrow("SELECT * FROM ng_train_requests WHERE id=$1", (int(req_id),))
+        if not row:
+            raise GameError("درخواست یافت نشد.")
+        if int(row["player_id"]) != int(player_id):
+            raise GameError("این درخواست برای شما نیست.")
+        if str(row.get("status") or "") != "pending":
+            raise GameError("این درخواست قبلاً پاسخ داده شده است.")
+        status = "accepted" if accept else "rejected"
+        await self.db.execute(
+            "UPDATE ng_train_requests SET status=$1 WHERE id=$2", (status, int(req_id))
+        )
+        admin_id = int(row["admin_id"])
+        pl = await self.db.fetchrow("SELECT username, display_name FROM ng_players WHERE player_id=$1", (int(player_id),))
+        uname = ((pl or {}).get("username") or "").strip()
+        who = f"@{uname}" if uname else str(player_id)
+        bot = getattr(self, "_bot_ref", None) or getattr(self, "bot", None)
+        if accept:
+            admin_msg = (
+                f"✅ درخواست t شما توسط {who} ({int(player_id)}) قبول شد." + chr(10)
+                + "پلیر قصد دیدن آموزش جدی‌تر و کامل‌تری دارد!" + chr(10)
+                + "آموزش خوبی داشته باشید🗣" + chr(10)
+                + "یادت نره آخر سر از پلیر فرم رضایت رو بخوای🌿"
+            )
+            player_msg = (
+                "چند لحظه صبور باش تا ادمین به پیوی شما بیاید..." + chr(10)
+                + "ممکن است بین ۲ دقیقه تا چندین دقیقه طول بکشد*"
+            )
+        else:
+            admin_msg = f"❌ درخواست t شما توسط کاربر {who} ({int(player_id)}) رد شد."
+            player_msg = "باشه! هر وقت خواستی از منوی راهنما استفاده کن."
+        if bot and hasattr(bot, "send_message"):
+            try:
+                await bot.send_message(admin_id, admin_msg)
+            except Exception:
+                log.exception("train notify admin")
+        return player_msg
+
+
+
     async def touch_player(self, pid: int, username=None, display=None) -> dict:
         try:
             await self.touch_activity(pid)
@@ -642,6 +844,10 @@ class Game:
                 "INSERT INTO ng_players (player_id, username, display_name, joined_at, last_seen_at) VALUES ($1,$2,$3,$4,$4)",
                 (pid, username, display, now),
             )
+            try:
+                await self.notify_new_player_signup(int(pid), username, display)
+            except Exception:
+                log.exception("notify_new_player_signup")
         if self.is_owner(int(pid)):
             if self.is_primary_owner(int(pid)):
                 await self.ensure_un_country()

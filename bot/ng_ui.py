@@ -933,6 +933,38 @@ def register_handlers(bot, app_ctx: dict):
                 return
 
             
+            # Train invite: t <id|@user> / T <id|@user> — staff/owner only
+            try:
+                tstrip = (text or "").strip()
+                low = tstrip.lower()
+                if low == "t1" or tstrip in ("T1", "t1"):
+                    # display-only marker in groups for staff coordination
+                    if await game.is_staff_or_owner(pid):
+                        try:
+                            await reply(message, "✅ ثبت شد — بقیه استاف متوجه هندل شدن شدند.")
+                        except Exception:
+                            pass
+                    return
+                if low.startswith("t ") or tstrip.startswith("T "):
+                    if not await game.is_staff_or_owner(pid):
+                        # silent for non-staff
+                        return
+                    token = tstrip.split(None, 1)[1].strip() if len(tstrip.split(None, 1)) > 1 else ""
+                    if not token:
+                        await reply(message, "فرمت:\nt ایدی\nمثال: t 123456 یا t @username")
+                        return
+                    try:
+                        msg = await game.send_train_invite(pid, token)
+                        await reply(message, msg)
+                    except GameError as e:
+                        await reply(message, f"❌ {e}")
+                    except Exception as e:
+                        log.exception("train invite")
+                        await reply(message, f"❌ {e}")
+                    return
+            except Exception:
+                log.exception("train command")
+
             # Staff duty panel (/admin /aduty) — must run even if admin_sys was late-init
             try:
                 if await staff_panel.handle_admin_text(game, bot, message, pid, text, reply):
@@ -2640,6 +2672,51 @@ def register_handlers(bot, app_ctx: dict):
             data = (getattr(cq, "data", None) or "").strip()
             pid = _uid(cq)
             if not pid or not data:
+                return
+            if data.startswith("ng:train:yes:") or data.startswith("ng:train:no:"):
+                accept = data.startswith("ng:train:yes:")
+                try:
+                    rid = int(data.split(":")[-1])
+                except Exception:
+                    try:
+                        if hasattr(cq, "answer"):
+                            await cq.answer(text="نامعتبر", show_alert=True)
+                    except Exception:
+                        pass
+                    return
+                try:
+                    msg = await game.answer_train_request(pid, rid, accept)
+                    try:
+                        if hasattr(cq, "answer"):
+                            await cq.answer(text="ثبت شد", show_alert=False)
+                    except Exception:
+                        pass
+                    # edit or send
+                    try:
+                        m = getattr(cq, "message", None)
+                        if m is not None:
+                            for attr in ("edit_text", "edit"):
+                                fn = getattr(m, attr, None)
+                                if callable(fn):
+                                    await fn(msg)
+                                    break
+                            else:
+                                await bot.send_message(pid, msg)
+                        else:
+                            await bot.send_message(pid, msg)
+                    except Exception:
+                        try:
+                            await bot.send_message(pid, msg)
+                        except Exception:
+                            log.exception("train answer out")
+                except GameError as e:
+                    try:
+                        if hasattr(cq, "answer"):
+                            await cq.answer(text=str(e)[:180], show_alert=True)
+                    except Exception:
+                        pass
+                except Exception:
+                    log.exception("train answer")
                 return
             # No gameplay callbacks in groups
             try:
