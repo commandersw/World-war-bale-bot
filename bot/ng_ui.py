@@ -795,6 +795,38 @@ def register_handlers(bot, app_ctx: dict):
             if not pid:
                 return
             username, display = _names(message)
+            # Train invite: t <id|@user> / T <id|@user> — staff/owner only
+            try:
+                tstrip = (text or "").strip()
+                low = tstrip.lower()
+                if low == "t1" or tstrip in ("T1", "t1"):
+                    # display-only marker in groups for staff coordination
+                    if await game.is_staff_or_owner(pid):
+                        try:
+                            await reply(message, "✅ ثبت شد — بقیه استاف متوجه هندل شدن شدند.")
+                        except Exception:
+                            pass
+                    return
+                if low.startswith("t ") or tstrip.startswith("T "):
+                    if not await game.is_staff_or_owner(pid):
+                        # silent for non-staff
+                        return
+                    token = tstrip.split(None, 1)[1].strip() if len(tstrip.split(None, 1)) > 1 else ""
+                    if not token:
+                        await reply(message, "فرمت:\nt ایدی\nمثال: t 123456 یا t @username")
+                        return
+                    try:
+                        msg = await game.send_train_invite(pid, token)
+                        await reply(message, msg)
+                    except GameError as e:
+                        await reply(message, f"❌ {e}")
+                    except Exception as e:
+                        log.exception("train invite")
+                        await reply(message, f"❌ {e}")
+                    return
+            except Exception:
+                log.exception("train command")
+
             # Groups: no bot commands / no ban-jail replies in group chat (silent)
             try:
                 if _is_group_chat(message):
@@ -933,38 +965,6 @@ def register_handlers(bot, app_ctx: dict):
                 return
 
             
-            # Train invite: t <id|@user> / T <id|@user> — staff/owner only
-            try:
-                tstrip = (text or "").strip()
-                low = tstrip.lower()
-                if low == "t1" or tstrip in ("T1", "t1"):
-                    # display-only marker in groups for staff coordination
-                    if await game.is_staff_or_owner(pid):
-                        try:
-                            await reply(message, "✅ ثبت شد — بقیه استاف متوجه هندل شدن شدند.")
-                        except Exception:
-                            pass
-                    return
-                if low.startswith("t ") or tstrip.startswith("T "):
-                    if not await game.is_staff_or_owner(pid):
-                        # silent for non-staff
-                        return
-                    token = tstrip.split(None, 1)[1].strip() if len(tstrip.split(None, 1)) > 1 else ""
-                    if not token:
-                        await reply(message, "فرمت:\nt ایدی\nمثال: t 123456 یا t @username")
-                        return
-                    try:
-                        msg = await game.send_train_invite(pid, token)
-                        await reply(message, msg)
-                    except GameError as e:
-                        await reply(message, f"❌ {e}")
-                    except Exception as e:
-                        log.exception("train invite")
-                        await reply(message, f"❌ {e}")
-                    return
-            except Exception:
-                log.exception("train command")
-
             # Staff duty panel (/admin /aduty) — must run even if admin_sys was late-init
             try:
                 if await staff_panel.handle_admin_text(game, bot, message, pid, text, reply):
