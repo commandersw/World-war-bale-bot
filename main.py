@@ -146,12 +146,60 @@ async def group_log_loop(game: Game, bot):
                         targets = [game.group_id or MAIN_GROUP]
                     for chat in targets:
                         msg = None
-                        if hasattr(bot, "send_message"):
+                        media_type = None
+                        media_file_id = None
+                        body_text = text
+                        if text.startswith("<<media:") and ">>" in text:
                             try:
-                                msg = await bot.send_message(chat, text[:3500])
+                                head, body_text = text.split(">>", 1)
+                                body_text = body_text.lstrip("\n")
+                                parts = head[len("<<media:"):].split(":", 2)
+                                media_type = (parts[0] or "").strip().lower()
+                                media_file_id = (parts[1] if len(parts) > 1 else "").strip()
+                                if media_type == "gif":
+                                    media_type = "animation"
                             except Exception:
-                                log.exception("group log send failed chat=%s kind=%s", chat, kind)
-                                continue
+                                media_type = None
+                                media_file_id = None
+                                body_text = text
+                        try:
+                            if media_type and media_file_id:
+                                caption = (body_text or "")[:1024]
+                                if media_type == "photo" and hasattr(bot, "send_photo"):
+                                    try:
+                                        from bale import InputFile
+                                        msg = await bot.send_photo(chat, InputFile(str(media_file_id)), caption=caption)
+                                    except Exception:
+                                        try:
+                                            msg = await bot.send_photo(chat, str(media_file_id), caption=caption)
+                                        except Exception:
+                                            log.exception("send_photo media")
+                                            msg = None
+                                elif media_type == "video" and hasattr(bot, "send_video"):
+                                    try:
+                                        from bale import InputFile
+                                        msg = await bot.send_video(chat, InputFile(str(media_file_id)), caption=caption)
+                                    except Exception:
+                                        try:
+                                            msg = await bot.send_video(chat, str(media_file_id), caption=caption)
+                                        except Exception:
+                                            log.exception("send_video media")
+                                            msg = None
+                                elif media_type in ("animation", "gif") and hasattr(bot, "send_animation"):
+                                    try:
+                                        from bale import InputFile
+                                        msg = await bot.send_animation(chat, InputFile(str(media_file_id)), caption=caption)
+                                    except Exception:
+                                        try:
+                                            msg = await bot.send_animation(chat, str(media_file_id), caption=caption)
+                                        except Exception:
+                                            log.exception("send_animation media")
+                                            msg = None
+                            if msg is None and hasattr(bot, "send_message"):
+                                msg = await bot.send_message(chat, (body_text or text)[:3500])
+                        except Exception:
+                            log.exception("group log send failed chat=%s kind=%s", chat, kind)
+                            continue
                         # Pin UN statements / nightly only (on each successful target)
                         if kind in ("group_pin_statement", "nightly_report", "group_pin") and msg is not None:
                             mid = getattr(msg, "message_id", None) or getattr(msg, "id", None)

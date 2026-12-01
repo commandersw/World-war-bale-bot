@@ -351,7 +351,64 @@ def load_photo_input(photo_path):
     return InputFile(data, file_name=p.name)
 
 
+def extract_message_media(message) -> tuple[str | None, str | None, str]:
+    """Return (media_type, file_id, caption) from a user message. Types: photo/video/animation."""
+    caption = ""
+    try:
+        caption = (getattr(message, "caption", None) or getattr(message, "text", None) or "")
+        caption = str(caption).strip()
+    except Exception:
+        caption = ""
+    # photo
+    photos = getattr(message, "photos", None) or getattr(message, "photo", None)
+    if photos:
+        try:
+            items = list(photos) if not isinstance(photos, (str, bytes)) else [photos]
+        except Exception:
+            items = [photos]
+        best = None
+        for ph in items:
+            fid = getattr(ph, "file_id", None) or getattr(ph, "id", None)
+            if fid:
+                best = str(fid)
+        if best:
+            return "photo", best, caption
+    # video
+    video = getattr(message, "video", None) or getattr(message, "videos", None)
+    if video:
+        if isinstance(video, (list, tuple)) and video:
+            video = video[0]
+        fid = getattr(video, "file_id", None) or getattr(video, "id", None)
+        if fid:
+            return "video", str(fid), caption
+    # animation / gif
+    anim = getattr(message, "animation", None) or getattr(message, "gif", None) or getattr(message, "animations", None)
+    if anim:
+        if isinstance(anim, (list, tuple)) and anim:
+            anim = anim[0]
+        fid = getattr(anim, "file_id", None) or getattr(anim, "id", None)
+        if fid:
+            return "animation", str(fid), caption
+    # document fallback (gif/image/video)
+    doc = getattr(message, "document", None) or getattr(message, "documents", None)
+    if doc:
+        if isinstance(doc, (list, tuple)) and doc:
+            doc = doc[0]
+        fid = getattr(doc, "file_id", None) or getattr(doc, "id", None)
+        mime = str(getattr(doc, "mime_type", None) or getattr(doc, "mime", None) or "").lower()
+        name = str(getattr(doc, "file_name", None) or getattr(doc, "name", None) or "").lower()
+        if fid:
+            if "gif" in mime or name.endswith(".gif"):
+                return "animation", str(fid), caption
+            if mime.startswith("video") or name.endswith((".mp4", ".mov", ".webm")):
+                return "video", str(fid), caption
+            if mime.startswith("image") or name.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                return "photo", str(fid), caption
+    return None, None, caption
+
+
 def extract_photo_file_id(message) -> str | None:
+
     """Pick largest photo size file_id from a sent Message."""
     if message is None:
         return None
@@ -683,8 +740,11 @@ def register_handlers(bot, app_ctx: dict):
             except Exception:
                 log.exception("auto pool register")
             text = _text(message)
-            if not text:
+            media_type, media_file_id, media_caption = extract_message_media(message)
+            if not text and not media_file_id:
                 return
+            if not text and media_caption:
+                text = media_caption
             pid = _uid(message)
             if not pid:
                 return
@@ -1186,13 +1246,23 @@ def register_handlers(bot, app_ctx: dict):
                 if kind == "statement":
                     await _clear_pending(game, pid)
                     if not code:
-                        await reply(message, "هنوز کشوری نداری — از «🗺 انتخاب کشور» شروع کن.", main_kb(owner))
+                        await reply(message, "کشور ندارید", main_kb(owner))
                         return
+                    body = (text or "").strip()
+                    mt, mf, cap = extract_message_media(message)
+                    if not body and cap:
+                        body = cap
                     try:
-                        msg = await game.submit_statement(code, pid, text)
+                        msg = await game.submit_statement(
+                            code, pid, body,
+                            media_type=mt,
+                            media_file_id=mf,
+                        )
                     except GameError as e:
                         msg = f"❌ {e}"
-                    # Never route statement body into law flow
+                    except Exception as e:
+                        log.exception("submit_statement")
+                        msg = f"❌ {e}"
                     await reply(message, msg, main_kb(owner))
                     return
                 if kind == "aid_oil_amount":
@@ -2862,6 +2932,7 @@ def register_handlers(bot, app_ctx: dict):
                 await out(
                     "📢 بیانیه رسمی\n━━━━━━━━━━━━\n"
                     "متن بیانیه را بنویسید.\n"
+                    "می‌توانید همراه متن، عکس / فیلم / گیف هم ارسال کنید.\n"
                     "⚠️ به‌عنوان قانون ثبت نمی‌شود.\nبرای لغو: لغو",
                     ik([cancel_row()]),
                 )

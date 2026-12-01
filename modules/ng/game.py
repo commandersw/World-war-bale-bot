@@ -3572,31 +3572,70 @@ class Game:
 
 
     # ---------- statements ----------
-    async def submit_statement(self, code: str, pid: int, body: str) -> str:
-        try:
-            from modules.ng.text_validate import validate_statement
-            body = validate_statement(body)
-        except ValueError as e:
-            raise GameError(str(e)) from e
-        body = body.strip()
-        if len(body) < 50:
-            raise GameError("متن بیانیه باید حداقل ۵۰ کاراکتر باشد.")
+    async def ensure_statement_media_schema(self) -> None:
+        for stmt in (
+            "ALTER TABLE ng_statements ADD COLUMN media_type TEXT",
+            "ALTER TABLE ng_statements ADD COLUMN media_file_id TEXT",
+        ):
+            try:
+                await self.db.execute(stmt)
+            except Exception:
+                pass
+
+    async def submit_statement(
+        self,
+        code: str,
+        pid: int,
+        body: str,
+        *,
+        media_type: str | None = None,
+        media_file_id: str | None = None,
+    ) -> str:
+        media_type = (media_type or "").strip().lower() or None
+        media_file_id = (media_file_id or "").strip() or None
+        if media_type and media_type not in ("photo", "video", "animation", "gif"):
+            media_type = None
+            media_file_id = None
+        if media_type == "gif":
+            media_type = "animation"
+        body = (body or "").strip()
+        await self.ensure_statement_media_schema()
+        if media_file_id:
+            if len(body) < 5:
+                raise GameError("همراه رسانه، حداقل یک توضیح کوتاه (۵ کاراکتر) بنویسید.")
+        else:
+            try:
+                from modules.ng.text_validate import validate_statement
+                body = validate_statement(body)
+            except ValueError as e:
+                raise GameError(str(e)) from e
+            body = (body or "").strip()
+            if len(body) < 50:
+                raise GameError("متن بیانیه باید حداقل ۵۰ کاراکتر باشد (یا همراه عکس/فیلم/گیف ارسال کنید).")
         nid = await self.db.fetchrow("SELECT COALESCE(MAX(id),0)+1 AS id FROM ng_statements")
         now = datetime.now(timezone.utc).isoformat()
         sid = int(nid["id"])
         if is_un_code(code) and self.is_owner(pid):
             await self.db.execute(
-                "INSERT INTO ng_statements (id, country_code, player_id, body, status, created_at, reviewed_at) VALUES ($1,$2,$3,$4,'approved',$5,$5)",
-                (sid, code, pid, body[:2000], now),
+                "INSERT INTO ng_statements (id, country_code, player_id, body, status, created_at, reviewed_at, media_type, media_file_id) VALUES ($1,$2,$3,$4,'approved',$5,$5,$6,$7)",
+                (sid, code, pid, body[:2000], now, media_type, media_file_id),
             )
             text = "🇺🇳 بیانیه رسمی سازمان ملل" + chr(10) + chr(10) + body[:2000]
+            if media_type and media_file_id:
+                text = f"<<media:{media_type}:{media_file_id}>>" + chr(10) + text
             # only one group delivery path (pin queue) — avoid double post
             await self.log_activity("group_pin_statement", text, UN_CODE, pid)
             return "✅ بیانیه سازمان ملل منتشر شد و برای پین در گروه اصلی صف شد."
-        await self.db.execute(
-            "INSERT INTO ng_statements (id, country_code, player_id, body, status, created_at) VALUES ($1,$2,$3,$4,'pending',$5)",
-            (sid, code, pid, body[:2000], now),
-        )
+        try:
+            await self.db.execute(
+                "INSERT INTO ng_statements (id, country_code, player_id, body, status, created_at, media_type, media_file_id) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7)",
+                (sid, code, pid, body[:2000], now, media_type, media_file_id),
+            )
+        except Exception:
+            await self.db.execute(
+                "INSERT INTO ng_statements (id, country_code, player_id, body, status, created_at) VALUES ($1,$2,$3,$4,'pending',$5)",
+                (sid, code, pid, body[:2000], now),
+            )
         c = await self.db.fetchrow("SELECT name_fa FROM ng_countries WHERE country_code=$1", (code,))
         name = (c or {}).get("name_fa") or code
         owner_body = (
@@ -3633,6 +3672,10 @@ class Game:
             is_un = is_un_code(s.get("country_code")) or is_un_code((c or {}).get("country_code"))
             if is_un:
                 text = "🇺🇳 بیانیه رسمی سازمان ملل" + chr(10) + chr(10) + str(s["body"])
+                mt = (s.get("media_type") or "").strip()
+                mf = (s.get("media_file_id") or "").strip()
+                if mt and mf:
+                    text = f"<<media:{mt}:{mf}>>" + chr(10) + text
                 # one path only: group_log_loop sends and pins
                 await self.log_activity("group_pin_statement", text, UN_CODE, actor)
                 return "✅ بیانیه سازمان ملل منتشر و برای پین صف شد."
@@ -3643,6 +3686,10 @@ class Game:
                 + "با رهبری " + str(leader) + chr(10) + chr(10)
                 + "او در پی سخنرانی خود گفت:" + chr(10) + str(s["body"])
             )
+            mt = (s.get("media_type") or "").strip()
+            mf = (s.get("media_file_id") or "").strip()
+            if mt and mf:
+                text = f"<<media:{mt}:{mf}>>" + chr(10) + text
             await self.broadcast_log("statement", text)
             return text
         return "بیانیه رد شد."
