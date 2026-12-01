@@ -11,7 +11,7 @@ MAIN_GROUP = "@warworld3"
 
 DATABASE_MODE = "postgres"
 # Railway private network DSN (works on Railway deploy):
-DATABASE_URL = "postgresql://postgres:leZxkWnUZuWrjByjPZblQxdXgodjWmfq@postgres.railway.internal:5432/railway"
+DATABASE_URL = "postgresql://postgres:iwzLsWcyBWtXiPavTunKeiWpUWhIIgsW@postgres.railway.internal:5432/railway"
 
 DATABASE_POOL_MIN_SIZE = 1
 DATABASE_POOL_MAX_SIZE = 10
