@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from modules.ng.admin_system import RANK_FA, RANK_ORDER, rank_label, parse_jail_duration, has_perm
+from modules.ng.admin_system import RANK_FA, RANK_ORDER, rank_label, parse_jail_duration, has_perm, format_duty_duration
 
 log = logging.getLogger(__name__)
 
@@ -138,22 +138,50 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         return True
 
     if data == "ad:players":
+        # full paginated list for all ranks
         if not await adm.check_perm(pid, "players.view"):
             await out("❌ مجوز ندارید.")
             return True
-        rows = await game.db.fetch(
-            "SELECT player_id, username, display_name, country_code FROM ng_players ORDER BY last_seen_at DESC NULLS LAST LIMIT 15"
-        )
-        lines = ["👤 آخرین بازیکنان:", ""]
+        # reuse plist handler by rewriting data
+        data = "ad:plist:0"
+        # fall through intentionally not possible; call inline:
+        page = 0
+        rows, total = await adm.list_players_page(page, 10)
+        pages = max(1, (total + 9) // 10)
         btns = []
-        for r in rows or []:
-            nm = r.get("display_name") or r.get("username") or r["player_id"]
-            lines.append(f"• {nm} | {r.get('country_code') or '—'} | `{r['player_id']}`")
-            btns.append([(f"{nm}"[:28], f"ad:pv:{r['player_id']}")])
-        btns.append([("🔍 سرچ ID / @یوزرنیم", "ad:psearch")])
-        btns.append([("↩️ پنل اصلی", "ad:home")])
-        await out("\n".join(lines), _ik(btns))
+        for r in rows:
+            tid = int(r["player_id"])
+            un = (r.get("username") or "").strip()
+            name = (r.get("display_name") or un or str(tid))
+            cname = (r.get("country_name") or "").strip()
+            flag = (r.get("country_flag") or "")
+            code = (r.get("country_code") or "").strip()
+            if not code:
+                try:
+                    live = await game.resolve_country_for_player(tid)
+                    if live:
+                        crow = await game.db.fetchrow(
+                            "SELECT name_fa, flag FROM ng_countries WHERE country_code=$1", (live,)
+                        )
+                        cname = (crow or {}).get("name_fa") or live
+                        flag = (crow or {}).get("flag") or ""
+                        code = live
+                except Exception:
+                    pass
+            cshow = "بدون کشور" if not code else f"{flag} {cname}".strip()
+            label = f"{name} | {tid} | {cshow}"
+            if len(label) > 60:
+                label = label[:57] + "…"
+            btns.append([(label, f"ad:player:{tid}")])
+        nav = []
+        if page + 1 < pages:
+            nav.append(("▶️ بعدی", f"ad:plist:{page+1}"))
+        if nav:
+            btns.append(nav)
+        btns.append([("🔍 سرچ", "ad:psearch"), ("↩️ پنل", "ad:home")])
+        await out(f"👤 لیست بازیکنان — صفحه 1/{pages} (کل: {total})\nروی هر بازیکن بزنید:", _ik(btns))
         return True
+
 
     if data == "ad:psearch":
         from bot.ng_ui import _set_pending, cancel_row
@@ -560,7 +588,20 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             body = await adm.format_staff_profile_full(tid)
         except Exception:
             body = await adm.format_staff_profile(tid)
-        rows = [[("↩️", "ad:helpers"), ("↩️ پنل", "ad:home")]]
+        try:
+            stt = await adm.staff_lifetime_stats(tid)
+            body += (
+                "\n\n📊 سوابق مدیریتی:\n"
+                f"• تیکت‌های قبول‌شده: {stt.get('tickets', 0)}\n"
+                f"• قوانین قبول‌شده: {stt.get('rules', 0)}\n"
+                f"• بیانیه‌های قبول‌شده: {stt.get('statements', 0)}\n"
+                f"• درخواست آموزش فرستاده‌شده: {stt.get('train_sent', 0)}\n"
+                f"• درخواست آموزش قبول‌شده توسط پلیر: {stt.get('train_accepted', 0)}\n"
+                f"• تایم کل On Duty: {format_duty_duration(stt.get('duty_seconds', 0))}"
+            )
+        except Exception:
+            log.exception("staff stats append")
+        rows = [[("↩️", "ad:staffmgmt"), ("↩️ پنل", "ad:home")]]
         if await adm.check_perm(pid, "staff.warn"):
             rows.insert(0, [("⚠️ اخطار مدیریتی", f"ad:staffwarn:{tid}")])
         if await adm.check_perm(pid, "staff.manage") or (hasattr(game, "is_primary_owner") and game.is_primary_owner(pid)):
@@ -783,9 +824,389 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             )
             return True
 
+
+    # ── Player list (paginated) ──
+    if data.startswith("ad:plist:"):
+        if not await adm.check_perm(pid, "players.view"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            page = int(data.split(":")[-1])
+        except Exception:
+            page = 0
+        rows, total = await adm.list_players_page(page, 10)
+        pages = max(1, (total + 9) // 10)
+        page = max(0, min(page, pages - 1))
+        if page != int(data.split(":")[-1] or 0):
+            rows, total = await adm.list_players_page(page, 10)
+        lines = [f"👤 لیست بازیکنان — صفحه {page+1}/{pages} (کل: {total})", ""]
+        btns = []
+        for r in rows:
+            tid = int(r["player_id"])
+            un = (r.get("username") or "").strip()
+            name = (r.get("display_name") or un or str(tid))
+            cname = (r.get("country_name") or "").strip()
+            flag = (r.get("country_flag") or "")
+            code = (r.get("country_code") or "").strip()
+            if not code or not cname:
+                # resolve live
+                try:
+                    live = await game.resolve_country_for_player(tid)
+                    if live:
+                        crow = await game.db.fetchrow(
+                            "SELECT name_fa, flag FROM ng_countries WHERE country_code=$1", (live,)
+                        )
+                        cname = (crow or {}).get("name_fa") or live
+                        flag = (crow or {}).get("flag") or ""
+                        code = live
+                except Exception:
+                    pass
+            if not code:
+                cshow = "بدون کشور"
+            else:
+                cshow = f"{flag} {cname}".strip()
+            label = f"{name} | {tid} | {cshow}"
+            if len(label) > 60:
+                label = label[:57] + "…"
+            btns.append([(label, f"ad:player:{tid}")])
+        nav = []
+        if page > 0:
+            nav.append(("◀️ قبلی", f"ad:plist:{page-1}"))
+        if page + 1 < pages:
+            nav.append(("▶️ بعدی", f"ad:plist:{page+1}"))
+        if nav:
+            btns.append(nav)
+        btns.append([("🔍 سرچ", "ad:psearch"), ("↩️ پنل", "ad:home")])
+        await out(
+            f"👤 لیست بازیکنان — صفحه {page+1}/{pages} (کل: {total})\nروی هر بازیکن بزنید:",
+            _ik(btns),
+        )
+        return True
+
+    if data.startswith("ad:player:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.view"):
+            await out("❌ مجوز ندارید.")
+            return True
+        card = await _format_player_admin_card(game, adm, tid)
+        rows = await _player_action_rows(game, adm, pid, tid)
+        await out(card, _ik(rows))
+        return True
+
+    if data.startswith("ad:pmsg:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.message"):
+            await out("❌ مجوز ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_player_msg", target=tid)
+        await out(f"متن پیام برای بازیکن `{tid}` را بفرستید:", _ik([cancel_row()]))
+        return True
+
+    # Staff management hub
+    if data == "ad:staffmgmt" or data == "ad:helpers":
+        my_rank = (await adm.get_rank(pid) or "helper").lower()
+        ranks = adm.assignable_ranks_for(my_rank)
+        rows = []
+        if ranks:
+            for rk in ranks:
+                rows.append([(f"➕ افزودن {rank_label(rk)}", f"ad:staffadd:{rk}")])
+            rows.append([("➖ حذف استاف", "ad:staffrm")])
+        rows.append([("📋 لیست استاف", "ad:owner:list"), ("↩️", "ad:home")])
+        await out("🛡 مدیریت استاف — افزودن/حذف بر اساس رنک شما", _ik(rows))
+        return True
+
+    if data.startswith("ad:staffadd:"):
+        rk = data.split(":")[-1]
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_staff_add_id", rank=rk)
+        await out(f"ایدی عددی یا @یوزرنیم برای رنک «{rank_label(rk)}» را بفرستید:", _ik([cancel_row()]))
+        return True
+
+    if data == "ad:staffrm":
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_staff_remove_id")
+        await out("ایدی استاف فعلی (@ یا عددی) را برای حذف بفرستید:", _ik([cancel_row()]))
+        return True
+
+    if data.startswith("ad:staffrmgo:"):
+        tid = int(data.split(":")[-1])
+        try:
+            msg = await adm.remove_staff(pid, tid)
+        except Exception as e:
+            await out(f"❌ {e}")
+            return True
+        await out(msg if isinstance(msg, str) else "✅ حذف شد", _ik([[("🛡", "ad:staffmgmt")]]))
+        return True
+
+    # Rank tools: daily pay / war / nuclear / shields / mass
+    if data == "ad:paydaily":
+        if not await adm.check_perm(pid, "economy.pay_daily"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            if hasattr(game, "pay_all_daily_income"):
+                msg = await game.pay_all_daily_income(pid)
+            elif hasattr(game, "run_daily_payout"):
+                msg = await game.run_daily_payout(force=True)
+            else:
+                msg = "متد پرداخت روزانه در دسترس نیست."
+        except Exception as e:
+            msg = f"❌ {e}"
+        await out(str(msg)[:3500], _ik([[("↩️", "ad:home")]]))
+        return True
+
+    if data == "ad:wartoggle":
+        if not await adm.check_perm(pid, "war.toggle"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            meta = await game.db.fetchrow("SELECT war_enabled FROM world_meta WHERE id=1")
+            cur = int((meta or {}).get("war_enabled") or 0)
+            newv = 0 if cur else 1
+            await game.db.execute("UPDATE world_meta SET war_enabled=$1 WHERE id=1", (newv,))
+            await adm.log_action(pid, "war_toggle", 0, str(newv))
+            await out("✅ جنگ " + ("باز شد" if newv else "بسته شد"), _ik([[("↩️", "ad:home")]]))
+        except Exception as e:
+            await out(f"❌ {e}")
+        return True
+
+    if data == "ad:nuketoggle":
+        if not await adm.check_perm(pid, "nuclear.toggle"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            meta = await game.db.fetchrow("SELECT nuclear_enabled FROM world_meta WHERE id=1")
+            cur = int((meta or {}).get("nuclear_enabled") or 0)
+            newv = 0 if cur else 1
+            await game.db.execute("UPDATE world_meta SET nuclear_enabled=$1 WHERE id=1", (newv,))
+            await adm.log_action(pid, "nuclear_toggle", 0, str(newv))
+            await out("✅ هسته‌ای " + ("فعال" if newv else "غیرفعال"), _ik([[("↩️", "ad:home")]]))
+        except Exception as e:
+            await out(f"❌ {e}")
+        return True
+
+    if data == "ad:wipe_shields":
+        if not await adm.check_perm(pid, "shield.wipe"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            if hasattr(game, "wipe_all_nuke_shields"):
+                # may require owner - call internal clear
+                await game.db.execute("DELETE FROM ng_inventory WHERE item_code='d_nuke_shield'")
+                try:
+                    await game.db.execute("DELETE FROM ng_nuke_shield_meta")
+                except Exception:
+                    pass
+                msg = "✅ تمام ضداتمی‌ها باطل شد."
+            else:
+                msg = "متد در دسترس نیست."
+            await adm.log_action(pid, "wipe_shields", 0, "ok")
+        except Exception as e:
+            msg = f"❌ {e}"
+        await out(msg, _ik([[("↩️", "ad:home")]]))
+        return True
+
+    if data == "ad:masstax":
+        if not await adm.check_perm(pid, "mass.tax"):
+            await out("❌ مجوز ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_mass_tax_amt")
+        cap = ""
+        rk = (await adm.get_rank(pid) or "").lower()
+        if rk == "admin":
+            cap = "\nسقف شما: ۱ میلیارد"
+        await out("مبلغ مالیات همگانی را به عدد بفرستید:" + cap, _ik([cancel_row()]))
+        return True
+
+    if data == "ad:shopwar":
+        if not await adm.check_perm(pid, "shop.war_policy"):
+            await out("❌ مجوز ندارید.")
+            return True
+        await out(
+            "سیاست خرید هنگام جنگ:",
+            _ik([
+                [("✅ خرید باز هنگام جنگ", "ad:shopwar:open")],
+                [("🔒 خرید بسته هنگام جنگ", "ad:shopwar:close")],
+                [("↩️", "ad:home")],
+            ]),
+        )
+        return True
+
+    if data.startswith("ad:shopwar:"):
+        if not await adm.check_perm(pid, "shop.war_policy"):
+            await out("❌ مجوز ندارید.")
+            return True
+        mode = data.split(":")[-1]
+        val = 1 if mode == "open" else 0
+        try:
+            await game.db.execute(
+                "INSERT INTO ng_bot_settings (key, value) VALUES ('shop_during_war', $1) ON CONFLICT (key) DO UPDATE SET value=$1",
+                (str(val),),
+            )
+        except Exception:
+            try:
+                await game._write_setting_raw("shop_during_war", str(val))
+            except Exception as e:
+                await out(f"❌ {e}")
+                return True
+        await out("✅ تنظیم ذخیره شد.", _ik([[("↩️", "ad:home")]]))
+        return True
+
+
+    if data.startswith("ad:ban:") or data.startswith("ad:banp:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.ban"):
+            await out("❌ مجوز بن ندارید.")
+            return True
+        my_rank = (await adm.get_rank(pid) or "").lower()
+        cap = adm.ban_day_cap(my_rank)
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_ban_days", target=tid)
+        cap_txt = "بدون سقف" if cap is None else f"حداکثر {cap} روز"
+        await out(
+            f"🚫 بن بازیکن `{tid}`\nمدت را به روز بفرستید (یا «دائم»).\nسقف رنک شما: {cap_txt}",
+            _ik([cancel_row()]),
+        )
+        return True
+
+    if data.startswith("ad:unban:") or data.startswith("ad:unbanp:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.unban"):
+            await out("❌ مجوز آن‌بن ندارید.")
+            return True
+        try:
+            if hasattr(game, "unban_player"):
+                msg = await game.unban_player(pid, tid)
+            elif hasattr(game, "admin_unban"):
+                msg = await game.admin_unban(pid, tid)
+            else:
+                await game.db.execute(
+                    "UPDATE ng_players SET is_banned=0, ban_reason=NULL WHERE player_id=$1",
+                    (tid,),
+                )
+                msg = f"✅ بازیکن {tid} آن‌بن شد."
+            await adm.log_action(pid, "unban", tid, "ok")
+        except Exception as e:
+            msg = f"❌ {e}"
+        await out(str(msg), _ik([[("👤", f"ad:player:{tid}")]]))
+        return True
+
+    if data.startswith("ad:setcountry:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.country"):
+            await out("❌ مجوز ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_set_country", target=tid)
+        await out(f"کد کشور برای بازیکن `{tid}` را بفرستید (مثال: IR). برای حذف کشور: -", _ik([cancel_row()]))
+        return True
+
+    if data.startswith("ad:resetp:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.reset"):
+            await out("❌ مجوز ریست بازیکن ندارید.")
+            return True
+        await out(
+            f"⚠️ ریست بازیکن `{tid}`؟ کشور/موجودی بازی ریست می‌شود (طبق منطق ربات).",
+            _ik([[("✅ تأیید ریست", f"ad:resetpgo:{tid}"), ("❌", f"ad:player:{tid}")]]),
+        )
+        return True
+
+    if data.startswith("ad:resetpgo:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.reset"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            if hasattr(game, "admin_reset_player"):
+                msg = await game.admin_reset_player(pid, tid)
+            else:
+                # free country ownership soft
+                code = await game.resolve_country_for_player(tid)
+                if code and not game.is_hidden_country(code):
+                    await game.db.execute(
+                        "UPDATE ng_countries SET owner_player_id=NULL WHERE country_code=$1",
+                        (code,),
+                    )
+                await game.db.execute(
+                    "UPDATE ng_players SET country_code=NULL WHERE player_id=$1",
+                    (tid,),
+                )
+                msg = f"✅ بازیکن {tid} ریست شد (کشور آزاد)."
+            await adm.log_action(pid, "player_reset", tid, "ok")
+        except Exception as e:
+            msg = f"❌ {e}"
+        await out(str(msg), _ik([[("👤", f"ad:player:{tid}")]]))
+        return True
+
+    if data == "ad:bansearch":
+        if not await adm.check_perm(pid, "players.ban"):
+            await out("❌ مجوز ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_ban_search")
+        await out("کد بن را بفرستید (مثال: #123 یا 123):", _ik([cancel_row()]))
+        return True
+
+    if data == "ad:worldreset":
+        if not await adm.check_perm(pid, "world.reset"):
+            await out("❌ مجوز ریست جهان ندارید.")
+            return True
+        await out(
+            "⚠️ ریست جهان مثل مالک — تأیید نهایی؟",
+            _ik([[("✅ تأیید ریست جهان", "ad:worldresetgo"), ("❌", "ad:home")]]),
+        )
+        return True
+
+    if data == "ad:worldresetgo":
+        if not await adm.check_perm(pid, "world.reset"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            if hasattr(game, "full_world_reset"):
+                msg = await game.full_world_reset(pid)
+            elif hasattr(game, "owner_reset_world"):
+                msg = await game.owner_reset_world(pid)
+            else:
+                msg = "متد ریست جهان در دسترس نیست."
+            await adm.log_action(pid, "world_reset", 0, "ok")
+        except Exception as e:
+            msg = f"❌ {e}"
+        await out(str(msg)[:3500], _ik([[("↩️", "ad:home")]]))
+        return True
+
     await out("دکمه نامعتبر یا هنوز پیاده‌سازی نشده.", _ik([[("↩️ پنل", "ad:home")]]))
     return True
 
+
+
+async def _player_action_rows(game, adm, admin_pid: int, tid: int) -> list:
+    """Permission-filtered action buttons for a player card."""
+    rows = []
+    tid = int(tid)
+    if await adm.check_perm(admin_pid, "players.warn"):
+        rows.append([("⚠️ اخطار", f"ad:warn:{tid}")])
+    if await adm.check_perm(admin_pid, "players.message"):
+        rows.append([("📨 پیام پیوی", f"ad:pmsg:{tid}")])
+    if await adm.check_perm(admin_pid, "players.jail"):
+        rows.append([("🔒 جیل", f"ad:jail:{tid}"), ("🔓 آزاد", f"ad:unjail:{tid}")])
+    if await adm.check_perm(admin_pid, "players.ban"):
+        rows.append([("🚫 بن", f"ad:ban:{tid}"), ("✅ آن‌بن", f"ad:unban:{tid}")])
+        rows.append([("🔎 کد بن", "ad:bansearch")])
+    if await adm.check_perm(admin_pid, "players.country"):
+        rows.append([("🏳️ تنظیم کشور", f"ad:setcountry:{tid}")])
+    if await adm.check_perm(admin_pid, "players.money"):
+        rows.append([("💰 پول", f"ad:money:{tid}")])
+    if await adm.check_perm(admin_pid, "players.hp"):
+        rows.append([("❤️ اچ‌پی", f"ad:hp:{tid}")])
+    if await adm.check_perm(admin_pid, "players.tax"):
+        rows.append([("💸 مالیات از این کشور", f"ad:taxone:{tid}")])
+    if await adm.check_perm(admin_pid, "players.reset"):
+        rows.append([("♻️ ریست بازیکن", f"ad:resetp:{tid}")])
+    rows.append([("↩️ لیست", "ad:plist:0"), ("↩️ پنل", "ad:home")])
+    return rows
 
 async def _format_player_admin_card(game, adm, tid: int) -> str:
     """Full player+country card for admin panel."""
@@ -938,23 +1359,9 @@ async def _show_player_admin(game, adm, admin_pid, tid, out):
     except Exception as e:
         log.exception("player card")
         body = f"❌ خطا در ساخت پروفایل: {e}"
-    rows = []
-    if await adm.check_perm(admin_pid, "players.warn"):
-        rows.append([("⚠️ Warning", f"ad:warn:{tid}")])
-    if await adm.check_perm(admin_pid, "players.jail"):
-        rows.append([("🔒 Jail", f"ad:jail:{tid}")])
-    if await adm.check_perm(admin_pid, "players.unjail"):
-        rows.append([("🔓 Unjail", f"ad:unjail:{tid}")])
-    if await adm.check_perm(admin_pid, "players.money"):
-        rows.append([("💰 پول", f"ad:money:{tid}"), ("📈 درآمد", f"ad:incset:{tid}")])
-    if await adm.check_perm(admin_pid, "players.hp"):
-        rows.append([("❤️ HP", f"ad:hp:{tid}")])
-    if await adm.check_perm(admin_pid, "players.ban"):
-        rows.append([("🚫 بن", f"ad:banp:{tid}")])
-    if await adm.check_perm(admin_pid, "players.unban"):
-        rows.append([("✅ آن‌بن", f"ad:unbanp:{tid}")])
-    rows.append([("🔍 سرچ", "ad:psearch"), ("↩️ پنل", "ad:home")])
+    rows = await _player_action_rows(game, adm, admin_pid, int(tid))
     await out(body, _ik(rows))
+
 
 
 
@@ -1303,6 +1710,282 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
         tok = adm.create_confirm_token(pid, {"op": "hp", "target": tid, "hp": hp, "reason": reason, "before": before, "after": hp})
         await _clear_pending(game, pid)
         await reply(message, f"⚠️ تأیید تغییر HP\nبازیکن: {tid}\nفعلی: {int(before)}\nجدید: {int(hp)}\nدلیل: {reason}", ik([[("✅ تأیید", f"ad:confirm:{tok}"), ("❌ لغو", "ad:home")]]))
+        return True
+
+
+    if kind == "ad_duty_adjust":
+        tid = int(st.get("target") or 0)
+        raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        try:
+            minutes = int(float(raw.replace("+", "").strip()))
+            if str(raw).strip().startswith("-") or minutes < 0:
+                minutes = -abs(minutes)
+        except Exception:
+            await reply(message, "یک عدد دقیقه بفرستید (مثال: 30 یا -15).", ik([[("↩️", f"ad:staff:{tid}")]]))
+            return True
+        try:
+            msg = await adm.adjust_duty_seconds(pid, tid, int(minutes) * 60)
+        except Exception as e:
+            await reply(message, f"❌ {e}")
+            return True
+        await _clear_pending(game, pid)
+        await reply(message, msg, ik([[("👤 پروفایل", f"ad:staff:{tid}"), ("↩️", "ad:owner:list")]]))
+        return True
+
+    if kind == "ad_owner_msg":
+        tid = int(st.get("target") or 0)
+        body = (text or "").strip()
+        if len(body) < 1:
+            await reply(message, "متن پیام خالی است.")
+            return True
+        try:
+            if hasattr(bot, "send_message"):
+                await bot.send_message(int(tid), f"📨 پیام مدیریت:\n{body}"[:3500])
+            await adm.log_action(pid, "staff_dm", tid, body[:200])
+            await _clear_pending(game, pid)
+            await reply(message, f"✅ پیام به ادمین `{tid}` ارسال شد.", ik([[("👤", f"ad:staff:{tid}")]]))
+        except Exception as e:
+            log.exception("staff dm")
+            await reply(message, f"❌ ارسال ناموفق: {e}")
+        return True
+
+    if kind == "ad_player_msg":
+        tid = int(st.get("target") or 0)
+        body = (text or "").strip()
+        if len(body) < 1:
+            await reply(message, "متن پیام خالی است.")
+            return True
+        if not await adm.check_perm(pid, "players.message"):
+            await reply(message, "❌ مجوز ندارید.")
+            return True
+        try:
+            if hasattr(bot, "send_message"):
+                await bot.send_message(int(tid), f"📨 پیام از پشتیبانی بازی:\n{body}"[:3500])
+            await adm.log_action(pid, "player_dm", tid, body[:200])
+            await _clear_pending(game, pid)
+            await reply(message, f"✅ پیام به بازیکن `{tid}` ارسال شد.", ik([[("👤", f"ad:player:{tid}")]]))
+        except Exception as e:
+            await reply(message, f"❌ ارسال ناموفق: {e}")
+        return True
+
+    if kind == "ad_staff_add_id":
+        rank_to = (st.get("rank") or "helper").lower()
+        token = (text or "").strip()
+        pl = await game.resolve_player_ref(token) if hasattr(game, "resolve_player_ref") else None
+        if not pl:
+            # try numeric
+            try:
+                digits = token.lstrip("@").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+                tid = int(digits)
+                pl = {"player_id": tid}
+            except Exception:
+                await reply(message, "ایدی عددی یا @یوزرنیم معتبر بفرستید.")
+                return True
+        tid = int(pl["player_id"])
+        my_rank = await adm.get_rank(pid)
+        allowed = adm.assignable_ranks_for(my_rank or "")
+        if rank_to not in allowed and not (hasattr(game, "is_primary_owner") and game.is_primary_owner(pid)):
+            await reply(message, f"❌ رنک شما اجازه اعطای {rank_to} را ندارد.")
+            return True
+        try:
+            msg = await adm.add_staff(pid, tid, rank_to)
+        except Exception as e:
+            await reply(message, f"❌ {e}")
+            return True
+        await _clear_pending(game, pid)
+        await reply(message, msg if isinstance(msg, str) else f"✅ {tid} → {rank_to}", ik([[("🛡 استاف", "ad:staffmgmt")]]))
+        return True
+
+    if kind == "ad_staff_remove_id":
+        token = (text or "").strip()
+        pl = await game.resolve_player_ref(token) if hasattr(game, "resolve_player_ref") else None
+        if not pl:
+            try:
+                digits = token.lstrip("@").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+                tid = int(digits)
+            except Exception:
+                await reply(message, "ایدی معتبر بفرستید.")
+                return True
+        else:
+            tid = int(pl["player_id"])
+        stf = await adm.get_staff(tid)
+        if not stf or not int(stf.get("active") or 0):
+            await reply(message, "این کاربر استاف فعال نیست.")
+            return True
+        my_rank = await adm.get_rank(pid)
+        target_rank = str(stf.get("rank") or "")
+        allowed = adm.assignable_ranks_for(my_rank or "")
+        if target_rank not in allowed and not (hasattr(game, "is_primary_owner") and game.is_primary_owner(pid)):
+            await reply(message, "❌ اجازه حذف این رنک را ندارید.")
+            return True
+        await _set_pending(game, pid, "ad_staff_remove_confirm", target=tid, rank=target_rank)
+        await reply(
+            message,
+            f"حذف استاف؟\nID: {tid}\nرنک فعلی: {rank_label(target_rank)}\nکشور استاف پاک و بازیکن بدون کشور می‌شود.",
+            ik([[("✅ تأیید حذف", f"ad:staffrmgo:{tid}"), ("❌ لغو", "ad:staffmgmt")]]),
+        )
+        return True
+
+    if kind == "ad_mass_tax_amt":
+        raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        try:
+            amt = float(raw.replace(",", "").replace("_", ""))
+        except Exception:
+            await reply(message, "مبلغ عددی بفرستید.")
+            return True
+        my_rank = (await adm.get_rank(pid) or "").lower()
+        if my_rank == "admin" and amt > 1_000_000_000:
+            await reply(message, "سقف مالیات ادمین ۱ میلیارد است.")
+            return True
+        if not await adm.check_perm(pid, "mass.tax"):
+            await reply(message, "❌ مجوز ندارید.")
+            return True
+        try:
+            if hasattr(game, "admin_global_tax"):
+                res = await game.admin_global_tax(pid, amt)
+                msg = res.get("notice") if isinstance(res, dict) else str(res)
+            else:
+                msg = "متد مالیات همگانی در دسترس نیست."
+        except Exception as e:
+            msg = f"❌ {e}"
+        await _clear_pending(game, pid)
+        await reply(message, msg, ik([[("↩️", "ad:home")]]))
+        return True
+
+
+
+    if kind == "ad_ban_days":
+        tid = int(st.get("target") or 0)
+        raw = (text or "").strip()
+        days = None
+        if raw in ("دائم", "permanent", "perm", "0"):
+            days = 0  # permanent
+        else:
+            try:
+                days = int(float(raw.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))))
+            except Exception:
+                await reply(message, "تعداد روز عددی یا «دائم» بفرستید.")
+                return True
+        my_rank = (await adm.get_rank(pid) or "").lower()
+        cap = adm.ban_day_cap(my_rank)
+        if days and cap is not None and days > cap:
+            await reply(message, f"سقف بن رنک شما {cap} روز است.")
+            return True
+        await _set_pending(game, pid, "ad_ban_pkg", target=tid, days=days)
+        await reply(message, "پکیج آن‌بن دارد؟ بله / خیر", ik([cancel_row()]))
+        return True
+
+    if kind == "ad_ban_pkg":
+        tid = int(st.get("target") or 0)
+        days = st.get("days")
+        ans = (text or "").strip().lower()
+        pkg = ans in ("بله", "اری", "آره", "yes", "y", "1", "true")
+        await _set_pending(game, pid, "ad_ban_reason", target=tid, days=days, pkg=pkg)
+        await reply(message, "دلیل بن را بنویسید:", ik([cancel_row()]))
+        return True
+
+    if kind == "ad_ban_reason":
+        tid = int(st.get("target") or 0)
+        days = st.get("days")
+        pkg = bool(st.get("pkg"))
+        reason = (text or "").strip()
+        if len(reason) < 2:
+            await reply(message, "دلیل خیلی کوتاه است.")
+            return True
+        try:
+            if hasattr(game, "ban_player_flow"):
+                msg = await game.ban_player_flow(pid, tid, days, reason, pkg)
+            elif hasattr(game, "ban_player"):
+                msg = await game.ban_player(pid, tid, reason=reason, days=days)
+            else:
+                await game.db.execute(
+                    "UPDATE ng_players SET is_banned=1, ban_reason=$1 WHERE player_id=$2",
+                    (reason, tid),
+                )
+                msg = f"✅ بازیکن {tid} بن شد.\nدلیل: {reason}\nروز: {days if days else 'دائم'}"
+            await adm.log_action(pid, "ban", tid, reason[:120])
+        except Exception as e:
+            msg = f"❌ {e}"
+        await _clear_pending(game, pid)
+        await reply(message, str(msg)[:3500], ik([[("👤", f"ad:player:{tid}")]]))
+        return True
+
+    if kind == "ad_set_country":
+        tid = int(st.get("target") or 0)
+        code = (text or "").strip().upper()
+        try:
+            if code in ("-", "NONE", "NULL", "حذف"):
+                await game.db.execute("UPDATE ng_players SET country_code=NULL WHERE player_id=$1", (tid,))
+                await game.db.execute(
+                    "UPDATE ng_countries SET owner_player_id=NULL WHERE owner_player_id=$1 AND COALESCE(entity_type,'')<>'staff_hidden'",
+                    (tid,),
+                )
+                msg = f"✅ کشور بازیکن {tid} حذف شد."
+            elif hasattr(game, "admin_assign_country"):
+                msg = await game.admin_assign_country(pid, tid, code)
+            else:
+                msg = "متد تنظیم کشور در دسترس نیست."
+            await adm.log_action(pid, "set_country", tid, code)
+        except Exception as e:
+            msg = f"❌ {e}"
+        await _clear_pending(game, pid)
+        await reply(message, str(msg)[:3500], ik([[("👤", f"ad:player:{tid}")]]))
+        return True
+
+    if kind == "ad_ban_search":
+        code = (text or "").strip().lstrip("#")
+        try:
+            row = await game.db.fetchrow(
+                "SELECT * FROM ng_bans WHERE CAST(id AS TEXT)=$1 OR CAST(ban_code AS TEXT)=$1 ORDER BY id DESC LIMIT 1",
+                (code,),
+            )
+        except Exception:
+            row = None
+        await _clear_pending(game, pid)
+        if not row:
+            await reply(message, "کد بن یافت نشد.")
+            return True
+        await reply(
+            message,
+            f"کد بن: {row.get('ban_code') or row.get('id')}\n"
+            f"بازیکن: {row.get('player_id')}\n"
+            f"دلیل: {row.get('reason')}\n"
+            f"توسط: {row.get('by_id') or row.get('admin_id')}\n"
+            f"روز: {row.get('days')}\n"
+            f"پکیج: {row.get('unban_package')}",
+            ik([[("↩️", "ad:home")]]),
+        )
+        return True
+
+
+
+    if kind == "ad_mass_money_amt":
+        raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        try:
+            amt = float(raw.replace(",", ""))
+        except Exception:
+            await reply(message, "مبلغ عددی بفرستید.")
+            return True
+        if not await adm.check_perm(pid, "mass.money"):
+            await reply(message, "❌ مجوز ندارید.")
+            return True
+        try:
+            rows = await game.db.fetch(
+                "SELECT country_code, treasury FROM ng_countries WHERE owner_player_id IS NOT NULL AND COALESCE(is_destroyed,0)=0"
+            )
+            n = 0
+            for r in rows or []:
+                await game.db.execute(
+                    "UPDATE ng_countries SET treasury=COALESCE(treasury,0)+$1 WHERE country_code=$2",
+                    (amt, r["country_code"]),
+                )
+                n += 1
+            await adm.log_action(pid, "mass_money", 0, str(amt))
+            msg = f"✅ به {n} کشور هر کدام {int(amt):,} اضافه شد."
+        except Exception as e:
+            msg = f"❌ {e}"
+        await _clear_pending(game, pid)
+        await reply(message, msg, ik([[("↩️", "ad:home")]]))
         return True
 
     return False

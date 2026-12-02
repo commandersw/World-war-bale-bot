@@ -45,32 +45,89 @@ _PERMS: dict[str, set[str]] = {
     "duty.use": set(RANK_ORDER),
     "players.view": set(RANK_ORDER),
     "players.search": set(RANK_ORDER),
-    "players.warn": set(RANK_ORDER),
-    "tickets.handle": set(RANK_ORDER),  # helper+
-    "rules.handle": {"helper", "helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "statements.handle": {"helper", "helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "countries.list": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.warn": set(RANK_ORDER),  # helper+
+    "players.message": set(RANK_ORDER),  # PV message to player
+    "tickets.handle": set(RANK_ORDER),
+    "rules.handle": set(RANK_ORDER),
+    "statements.handle": set(RANK_ORDER),
+    "train.invite": set(RANK_ORDER),
+    # helper_manager+
     "players.jail": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
     "players.unjail": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "economy.pay_daily": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.add_helper": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.remove_helper": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    # moderator+
     "players.ban": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
     "players.unban": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
     "players.money": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "players.income": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
     "players.hp": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "players.reset": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "players.country": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.tax": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.country": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "war.toggle": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "shield.wipe": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.add_hm": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},  # helper_manager
+    # admin+
+    "players.income": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "nuclear.toggle": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "shop.war_policy": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "mass.tax": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.add_mod": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    # admin_manager+
+    "players.reset": {"admin_manager", "co_leader", "manager", "director", "creator"},
     "mass.money": {"admin_manager", "co_leader", "manager", "director", "creator"},
     "mass.hp": {"admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.add_admin": {"admin_manager", "co_leader", "manager", "director", "creator"},
+    # co_leader+
     "world.reset": {"co_leader", "manager", "director", "creator"},
-    "helpers.manage": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "staff.view_stats": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "staff.warn": {"helper_manager", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "staff.promote_limited": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.add_am": {"co_leader", "manager", "director", "creator"},  # admin_manager
     "staff.manage": {"admin_manager", "co_leader", "manager", "director", "creator"},
     "staff.broadcast": {"admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.warn": {"helper_manager", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.view_stats": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.promote_limited": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "helpers.manage": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
     "owner.panel": {"co_leader", "manager", "director", "creator"},
-    "hp.unlimited": {"creator"},
+    "countries.list": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
 }
+
+# Ban day caps by rank (None = unlimited)
+BAN_DAY_CAPS = {
+    "helper": 0,
+    "helper_manager": 0,
+    "moderator": 5,
+    "admin": 10,
+    "admin_manager": 30,
+    "co_leader": None,
+    "manager": None,
+    "director": None,
+    "creator": None,
+}
+
+# Jail max hours
+JAIL_MAX_HOURS = {
+    "helper_manager": 10,
+    "moderator": 24,
+    "admin": 48,
+    "admin_manager": 72,
+    "co_leader": None,
+    "manager": None,
+    "director": None,
+    "creator": None,
+}
+
+# Who can assign which ranks
+ASSIGNABLE_RANKS = {
+    "helper_manager": ["helper"],
+    "moderator": ["helper", "helper_manager"],
+    "admin": ["helper", "helper_manager", "moderator"],
+    "admin_manager": ["helper", "helper_manager", "moderator", "admin"],
+    "co_leader": ["helper", "helper_manager", "moderator", "admin", "admin_manager"],
+    "manager": ["helper", "helper_manager", "moderator", "admin", "admin_manager"],
+    "director": ["helper", "helper_manager", "moderator", "admin", "admin_manager"],
+    "creator": list(RANK_ORDER),
+}
+
 
 STAFF_MONEY = 10_000_000_000.0
 STAFF_HP = 10_000_000_000.0
@@ -266,6 +323,8 @@ class AdminSystem:
                 rules INTEGER NOT NULL DEFAULT 0,
                 statements INTEGER NOT NULL DEFAULT 0,
                 warnings INTEGER NOT NULL DEFAULT 0,
+                train_sent INTEGER NOT NULL DEFAULT 0,
+                train_accepted INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (player_id, day)
             )
             """,
@@ -332,6 +391,8 @@ class AdminSystem:
             "ALTER TABLE ng_tickets ADD COLUMN handled_by BIGINT",
             "ALTER TABLE ng_tickets ADD COLUMN accepted_by BIGINT",
             "ALTER TABLE ng_tickets ADD COLUMN accepted_at TEXT",
+            "ALTER TABLE ng_staff_daily ADD COLUMN train_sent INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE ng_staff_daily ADD COLUMN train_accepted INTEGER NOT NULL DEFAULT 0",
         ):
             try:
                 await self.db.execute(alt)
@@ -1057,7 +1118,7 @@ class AdminSystem:
 
     async def _bump_stat(self, pid: int, field: str) -> None:
         day = now_tehran().strftime("%Y-%m-%d")
-        if field not in ("tickets", "rules", "statements", "warnings"):
+        if field not in ("tickets", "rules", "statements", "warnings", "train_sent", "train_accepted"):
             return
         try:
             await self.db.execute(
@@ -1549,27 +1610,131 @@ class AdminSystem:
         return "\n".join(lines)
 
 
+    async def list_players_page(self, page: int = 0, per_page: int = 10) -> tuple[list[dict], int]:
+        """Return (rows, total_count) of players for admin list. page is 0-based."""
+        page = max(0, int(page))
+        per_page = max(1, min(20, int(per_page)))
+        try:
+            total_row = await self.db.fetchrow("SELECT COUNT(*) AS c FROM ng_players")
+            total = int((total_row or {}).get("c") or 0)
+        except Exception:
+            total = 0
+        offset = page * per_page
+        try:
+            rows = await self.db.fetch(
+                """
+                SELECT p.player_id, p.username, p.display_name, p.country_code,
+                       c.name_fa AS country_name, c.flag AS country_flag
+                FROM ng_players p
+                LEFT JOIN ng_countries c ON c.country_code = p.country_code
+                ORDER BY p.player_id DESC
+                LIMIT $1 OFFSET $2
+                """,
+                (per_page, offset),
+            )
+        except Exception:
+            log.exception("list_players_page")
+            rows = []
+        return list(rows or []), total
+
+    def ban_day_cap(self, rank: str) -> int | None:
+        return BAN_DAY_CAPS.get((rank or "").lower())
+
+    def jail_max_hours(self, rank: str) -> int | None:
+        return JAIL_MAX_HOURS.get((rank or "").lower())
+
+    def assignable_ranks_for(self, rank: str) -> list[str]:
+        if (rank or "").lower() == "creator":
+            return list(RANK_ORDER)
+        return list(ASSIGNABLE_RANKS.get((rank or "").lower(), []))
+
+    async def staff_lifetime_stats(self, pid: int) -> dict:
+        """Aggregate staff action stats for owner profile."""
+        pid = int(pid)
+        out = {"tickets": 0, "rules": 0, "statements": 0, "train_sent": 0, "train_accepted": 0, "duty_seconds": 0}
+        try:
+            row = await self.db.fetchrow(
+                """
+                SELECT COALESCE(SUM(tickets),0) AS tickets,
+                       COALESCE(SUM(rules),0) AS rules,
+                       COALESCE(SUM(statements),0) AS statements,
+                       COALESCE(SUM(COALESCE(train_sent,0)),0) AS train_sent,
+                       COALESCE(SUM(COALESCE(train_accepted,0)),0) AS train_accepted,
+                       COALESCE(SUM(duty_seconds),0) AS duty_seconds
+                FROM ng_staff_daily WHERE staff_id=$1 OR player_id=$1
+                """,
+                (pid,),
+            )
+            # try staff_id column name variants
+            if not row:
+                row = await self.db.fetchrow(
+                    """
+                    SELECT COALESCE(SUM(tickets),0) AS tickets,
+                           COALESCE(SUM(rules),0) AS rules,
+                           COALESCE(SUM(statements),0) AS statements,
+                           COALESCE(SUM(duty_seconds),0) AS duty_seconds
+                    FROM ng_staff_daily WHERE player_id=$1
+                    """,
+                    (pid,),
+                )
+            if row:
+                for k in out:
+                    try:
+                        out[k] = int(row.get(k) or 0)
+                    except Exception:
+                        pass
+        except Exception:
+            log.exception("staff_lifetime_stats")
+        # train requests table
+        try:
+            r1 = await self.db.fetchrow(
+                "SELECT COUNT(*) AS c FROM ng_train_requests WHERE admin_id=$1", (pid,)
+            )
+            r2 = await self.db.fetchrow(
+                "SELECT COUNT(*) AS c FROM ng_train_requests WHERE admin_id=$1 AND status='accepted'",
+                (pid,),
+            )
+            out["train_sent"] = max(out["train_sent"], int((r1 or {}).get("c") or 0))
+            out["train_accepted"] = max(out["train_accepted"], int((r2 or {}).get("c") or 0))
+        except Exception:
+            pass
+        return out
+
     def main_panel_rows(self, rank: str) -> list[list[tuple[str, str]]]:
         """Inline button rows for duty panel by rank (permission-filtered)."""
         rank = (rank or "helper").lower()
         rows = [[("🔴 Off Duty", "ad:offduty")]]
         if has_perm(rank, "players.view"):
-            rows.append([("👤 بازیکنان", "ad:players"), ("🔍 سرچ بازیکن", "ad:psearch")])
+            rows.append([("👤 لیست بازیکنان", "ad:plist:0"), ("🔍 سرچ بازیکن", "ad:psearch")])
         if has_perm(rank, "tickets.handle"):
             rows.append([("🎫 تیکت‌ها", "ad:tickets")])
         if has_perm(rank, "rules.handle"):
             rows.append([("📜 قوانین", "ad:rules")])
         if has_perm(rank, "statements.handle"):
             rows.append([("📢 بیانیه‌ها", "ad:statements")])
-        if has_perm(rank, "countries.list"):
-            rows.append([("🌍 کشورها", "ad:countries")])
-        if rank == "country_manager":
-            rows.append([("🏛 کشور من (مدیر)", "ad:cm:home")])
-        if has_perm(rank, "helpers.manage"):
-            rows.append([("🛡 مدیریت استاف", "ad:helpers")])
+        if has_perm(rank, "economy.pay_daily"):
+            rows.append([("💰 پرداخت حقوق روزانه", "ad:paydaily")])
+        if has_perm(rank, "war.toggle"):
+            rows.append([("⚔️ جنگ باز/بسته", "ad:wartoggle")])
+        if has_perm(rank, "nuclear.toggle"):
+            rows.append([("☢️ هسته‌ای", "ad:nuketoggle")])
+        if has_perm(rank, "shop.war_policy"):
+            rows.append([("🛒 خرید در جنگ", "ad:shopwar")])
+        if has_perm(rank, "shield.wipe"):
+            rows.append([("🛡 باطل‌سازی ضداتمی", "ad:wipe_shields")])
+        if has_perm(rank, "mass.tax"):
+            rows.append([("💸 مالیات همگانی", "ad:masstax")])
+        if has_perm(rank, "mass.money"):
+            rows.append([("💵 پول همگانی", "ad:massmoney")])
+        if has_perm(rank, "mass.hp"):
+            rows.append([("❤️ اچ‌پی همگانی", "ad:masshp")])
+        if has_perm(rank, "world.reset"):
+            rows.append([("♻️ ریست جهان", "ad:worldreset")])
+        if has_perm(rank, "helpers.manage") or has_perm(rank, "staff.add_helper"):
+            rows.append([("🛡 مدیریت استاف", "ad:staffmgmt")])
         if has_perm(rank, "players.ban"):
             rows.append([("🚫 بن/آن‌بن", "ad:moderation")])
-        if has_perm(rank, "owner.panel"):
+        if has_perm(rank, "owner.panel") or rank in ("creator", "co_leader", "manager", "director"):
             rows.append([("👑 پنل مالک", "ad:owner")])
         rows.append([("📊 وضعیت Duty", "ad:status")])
         return rows

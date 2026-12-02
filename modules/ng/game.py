@@ -784,6 +784,12 @@ class Game:
             log.exception("train invite send")
             raise GameError(f"ارسال به پیوی بازیکن ناموفق بود: {e}")
         who = f"@{uname}" if uname else str(pid)
+        try:
+            adm = getattr(self, "admin_sys", None)
+            if adm:
+                await adm._bump_stat(int(admin_id), "train_sent")
+        except Exception:
+            pass
         return f"✅ درخواست آموزش برای {who} ({pid}) ارسال شد."
 
     async def answer_train_request(self, player_id: int, req_id: int, accept: bool) -> str:
@@ -823,6 +829,12 @@ class Game:
                 await bot.send_message(admin_id, admin_msg)
             except Exception:
                 log.exception("train notify admin")
+        try:
+            adm = getattr(self, "admin_sys", None)
+            if adm and accept:
+                await adm._bump_stat(admin_id, "train_accepted")
+        except Exception:
+            log.exception("train stat bump")
         return player_msg
 
 
