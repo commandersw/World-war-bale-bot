@@ -1891,7 +1891,7 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
         await reply(message, f"بازیکن `{tid}` — کد بن را وارد کنید:", ik([cancel_row()]))
         return True
 
-if kind == "ad_ban_code":
+    if kind == "ad_ban_code":
         tid = int(st.get("target") or 0)
         code = (text or "").strip().lstrip("#")
         code = code.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
