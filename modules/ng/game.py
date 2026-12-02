@@ -4536,8 +4536,28 @@ class Game:
         permanent: bool = False,
         unban_package: bool = False,
     ) -> str:
-        if not self.is_owner(actor):
+        actor = int(actor)
+        allowed = self.is_owner(actor)
+        if not allowed and getattr(self, "admin_sys", None):
+            try:
+                allowed = bool(await self.admin_sys.check_perm(actor, "players.ban"))
+            except Exception:
+                allowed = False
+        if not allowed:
             raise GameError("مجاز نیستید")
+        # rank day caps for non-owner staff
+        if not self.is_owner(actor) and getattr(self, "admin_sys", None):
+            try:
+                rk = await self.admin_sys.get_rank(actor)
+                cap = self.admin_sys.ban_day_cap(rk or "")
+                if permanent and cap is not None:
+                    raise GameError("رنک شما اجازه بن دائم ندارد.")
+                if (not permanent) and days is not None and cap is not None and int(days) > int(cap):
+                    raise GameError(f"سقف بن رنک شما {cap} روز است.")
+            except GameError:
+                raise
+            except Exception:
+                log.exception("ban cap check")
         if getattr(self, "admin_sys", None):
             try:
                 await self.admin_sys.seed_staff_countries()
@@ -4677,7 +4697,14 @@ class Game:
         return '\n'.join(lines)
 
     async def unban(self, actor: int, target: int) -> str:
-        if not self.is_owner(actor):
+        actor = int(actor)
+        allowed = self.is_owner(actor)
+        if not allowed and getattr(self, "admin_sys", None):
+            try:
+                allowed = bool(await self.admin_sys.check_perm(actor, "players.unban"))
+            except Exception:
+                allowed = False
+        if not allowed:
             raise GameError("مجاز نیستید")
         await self.ensure_ban_ticket_schema()
         await self.db.execute(

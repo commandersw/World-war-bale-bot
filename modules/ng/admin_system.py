@@ -148,8 +148,21 @@ STAFF_COUNTRY_META = {
     "COSTAFF": ("Co Country", "CC"),
 }
 JAIL_MIN_MINUTES = 15
-JAIL_MAX_MINUTES = 5 * 60
-HP_STAFF_CAP = 2000  # non-creator max set
+JAIL_MAX_MINUTES = 10 * 60  # default global max 10h; rank may lower
+HP_STAFF_CAP = 1000  # default non-creator; co_leader+ unlimited
+
+# Max HP staff can SET by rank (None = unlimited)
+HP_SET_CAPS = {
+    "helper": 0,
+    "helper_manager": 0,
+    "moderator": 1000,
+    "admin": 1000,
+    "admin_manager": 2000,
+    "co_leader": None,
+    "manager": None,
+    "director": None,
+    "creator": None,
+}
 
 
 def format_duty_duration(seconds: int | float) -> str:
@@ -1015,8 +1028,17 @@ class AdminSystem:
     async def jail_player(self, admin_id: int, target: int, minutes: int, reason: str) -> str:
         if not await self.check_perm(admin_id, "players.jail"):
             raise PermissionError("مجوز Jail ندارید.")
-        if minutes < JAIL_MIN_MINUTES or minutes > JAIL_MAX_MINUTES:
-            raise ValueError("مدت خارج از محدوده مجاز است.")
+        minutes = int(minutes)
+        rank = (await self.get_rank(int(admin_id)) or "").lower()
+        max_h = self.jail_max_hours(rank)
+        max_min = int(max_h * 60) if max_h is not None else JAIL_MAX_MINUTES
+        # helper_manager: 15m .. 10h
+        if max_h is not None:
+            max_min = max(JAIL_MIN_MINUTES, int(max_h) * 60)
+        if minutes < JAIL_MIN_MINUTES or minutes > max_min:
+            raise ValueError(
+                f"مدت جیل باید بین {JAIL_MIN_MINUTES} دقیقه تا {max_min // 60} ساعت و {max_min % 60} دقیقه باشد."
+            )
         reason = (reason or "").strip()[:500]
         if not reason:
             raise ValueError("دلیل الزامی است.")
@@ -1349,9 +1371,10 @@ class AdminSystem:
         hp = float(hp)
         if hp < 1:
             raise ValueError("حداقل HP برابر ۱ است.")
-        rank = await self.get_rank(actor)
-        if rank != "creator" and hp > HP_STAFF_CAP:
-            raise ValueError(f"حداکثر HP برای رنک شما {HP_STAFF_CAP} است.")
+        rank = (await self.get_rank(actor) or "").lower()
+        cap = HP_SET_CAPS.get(rank, HP_STAFF_CAP)
+        if rank not in ("creator", "co_leader", "manager", "director") and cap is not None and float(hp) > float(cap):
+            raise ValueError(f"حداکثر HP قابل تنظیم برای رنک شما {int(cap)} است.")
         g = self.game
         code = await g.resolve_country_for_player(int(target))
         if not code:
@@ -1361,15 +1384,19 @@ class AdminSystem:
         )
         before = float((row or {}).get("hp") or 0)
         max_hp = float((row or {}).get("max_hp") or 1000)
-        if rank != "creator":
-            max_hp = max(max_hp, HP_STAFF_CAP)
-            if hp > max_hp:
-                max_hp = hp
+        # never raise max_hp above natural/world unless co_leader+
+        if rank in ("creator", "co_leader", "manager", "director"):
+            max_hp = max(max_hp, float(hp))
         else:
-            max_hp = max(max_hp, hp)
+            # clamp hp to max_hp and rank cap
+            limit = max_hp
+            if cap is not None:
+                limit = min(limit, float(cap)) if max_hp > 0 else float(cap)
+            if float(hp) > limit:
+                hp = limit
         await self.db.execute(
             "UPDATE ng_countries SET hp=$1, max_hp=$2 WHERE country_code=$3",
-            (hp, max_hp, code),
+            (float(hp), float(max_hp), code),
         )
         await self.log_action(actor, "set_hp", target, f"{before}->{hp}")
         await self.publish_log(

@@ -214,10 +214,24 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
     if data.startswith("ad:jail:"):
         tid = int(data.split(":")[-1])
         if not await adm.check_perm(pid, "players.jail"):
-            await out("❌ مجوز Jail ندارید.")
+            await out("❌ مجوز جیل ندارید.")
             return True
+        my_rank = (await adm.get_rank(pid) or "").lower()
+        max_h = adm.jail_max_hours(my_rank)
+        max_txt = "بدون سقف" if max_h is None else f"{max_h} ساعت"
         from bot.ng_ui import _set_pending, cancel_row
         await _set_pending(game, pid, "ad_jail_dur", target=tid)
+        await out(
+            f"🔒 جیل بازیکن `{tid}`\nمدت را به دقیقه بفرستید (حداقل ۱۵).\nسقف رنک شما: {max_txt}",
+            _ik([cancel_row()]),
+        )
+        return True
+        from bot.ng_ui import _set_pending, cancel_row
+        my_rank = (await adm.get_rank(pid) or "").lower()
+        max_h = adm.jail_max_hours(my_rank)
+        max_txt = "۱۰ ساعت" if max_h is None else f"{max_h} ساعت"
+        await _set_pending(game, pid, "ad_jail_dur", target=tid)
+        # message updated below if out follows
         await out(
             f"مدت Jail برای `{tid}` را بفرستید.\nمثال: `15 د` یا `2 س`\nحداقل ۱۵ دقیقه، حداکثر ۵ ساعت.",
             _ik([cancel_row(), [("↩️ پنل", "ad:home")]]),
@@ -1063,10 +1077,12 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         my_rank = (await adm.get_rank(pid) or "").lower()
         cap = adm.ban_day_cap(my_rank)
         from bot.ng_ui import _set_pending, cancel_row
-        await _set_pending(game, pid, "ad_ban_days", target=tid)
+        await _set_pending(game, pid, "ad_ban_code", target=tid)
         cap_txt = "بدون سقف" if cap is None else f"حداکثر {cap} روز"
         await out(
-            f"🚫 بن بازیکن `{tid}`\nمدت را به روز بفرستید (یا «دائم»).\nسقف رنک شما: {cap_txt}",
+            f"🚫 بن بازیکن `{tid}`\n"
+            f"مرحله ۱/۴ — کد بن را وارد کنید (فقط عدد):\n"
+            f"سقف مدت رنک شما: {cap_txt}",
             _ik([cancel_row()]),
         )
         return True
@@ -1077,16 +1093,7 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             await out("❌ مجوز آن‌بن ندارید.")
             return True
         try:
-            if hasattr(game, "unban_player"):
-                msg = await game.unban_player(pid, tid)
-            elif hasattr(game, "admin_unban"):
-                msg = await game.admin_unban(pid, tid)
-            else:
-                await game.db.execute(
-                    "UPDATE ng_players SET is_banned=0, ban_reason=NULL WHERE player_id=$1",
-                    (tid,),
-                )
-                msg = f"✅ بازیکن {tid} آن‌بن شد."
+            msg = await game.unban(pid, tid)
             await adm.log_action(pid, "unban", tid, "ok")
         except Exception as e:
             msg = f"❌ {e}"
@@ -1687,11 +1694,18 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
 
     if kind == "ad_hp":
         tid = int(st.get("target"))
+        # rank HP cap checked after parse below
         raw = (text or "").replace(",", "").replace(" ", "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
         try:
             hp = float(raw)
         except Exception:
             await reply(message, "عدد معتبر بفرستید.")
+            return True
+        my_rank = (await adm.get_rank(pid) or "").lower()
+        from modules.ng.admin_system import HP_SET_CAPS
+        cap = HP_SET_CAPS.get(my_rank, 1000)
+        if cap is not None and float(hp) > float(cap):
+            await reply(message, f"سقف HP رنک شما {int(cap)} است.")
             return True
         await _set_pending(game, pid, "ad_hp_reason", target=tid, hp=hp)
         await reply(message, "دلیل تغییر HP را بنویسید:")
@@ -1854,55 +1868,134 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
 
 
 
+    
+    if kind == "ad_ban_target":
+        token = (text or "").strip()
+        tid = None
+        try:
+            if hasattr(game, "resolve_player_id"):
+                tid = await game.resolve_player_id(token)
+            elif hasattr(game, "resolve_player_ref"):
+                pl = await game.resolve_player_ref(token)
+                tid = int(pl["player_id"]) if pl else None
+        except Exception:
+            tid = None
+        if not tid:
+            try:
+                digits = token.lstrip("@").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+                tid = int(digits)
+            except Exception:
+                await reply(message, "بازیکن یافت نشد. ایدی عددی یا @ بفرستید.")
+                return True
+        await _set_pending(game, pid, "ad_ban_code", target=int(tid))
+        await reply(message, f"بازیکن `{tid}` — کد بن را وارد کنید:", ik([cancel_row()]))
+        return True
+
+if kind == "ad_ban_code":
+        tid = int(st.get("target") or 0)
+        code = (text or "").strip().lstrip("#")
+        code = code.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        if not code or not code.isdigit():
+            await reply(message, "کد بن باید عدد باشد.")
+            return True
+        try:
+            if await game.is_ban_code_taken(code):
+                await reply(message, "کد بن تکراری است. کد دیگری بفرستید.")
+                return True
+        except Exception:
+            pass
+        await _set_pending(game, pid, "ad_ban_days", target=tid, ban_code=code)
+        my_rank = (await adm.get_rank(pid) or "").lower()
+        cap = adm.ban_day_cap(my_rank)
+        cap_txt = "بدون سقف / دائم مجاز" if cap is None else f"حداکثر {cap} روز (دائم فقط برای رنک بالاتر)"
+        await reply(message, f"مرحله ۲/۴ — مدت به روز (یا «دائم»):\n{cap_txt}", ik([cancel_row()]))
+        return True
+
     if kind == "ad_ban_days":
         tid = int(st.get("target") or 0)
+        ban_code = st.get("ban_code")
         raw = (text or "").strip()
+        permanent = False
         days = None
-        if raw in ("دائم", "permanent", "perm", "0"):
-            days = 0  # permanent
+        if raw in ("دائم", "permanent", "perm"):
+            permanent = True
+            days = None
         else:
             try:
                 days = int(float(raw.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))))
+                if days <= 0:
+                    await reply(message, "تعداد روز باید مثبت باشد یا «دائم».")
+                    return True
             except Exception:
                 await reply(message, "تعداد روز عددی یا «دائم» بفرستید.")
                 return True
         my_rank = (await adm.get_rank(pid) or "").lower()
         cap = adm.ban_day_cap(my_rank)
-        if days and cap is not None and days > cap:
+        if permanent and cap is not None:
+            await reply(message, "رنک شما اجازه بن دائم ندارد.")
+            return True
+        if (not permanent) and days is not None and cap is not None and int(days) > int(cap):
             await reply(message, f"سقف بن رنک شما {cap} روز است.")
             return True
-        await _set_pending(game, pid, "ad_ban_pkg", target=tid, days=days)
-        await reply(message, "پکیج آن‌بن دارد؟ بله / خیر", ik([cancel_row()]))
+        await _set_pending(
+            game, pid, "ad_ban_pkg",
+            target=tid, ban_code=ban_code, days=days, permanent=permanent,
+        )
+        await reply(message, "مرحله ۳/۴ — پکیج آن‌بن؟ بله / خیر", ik([cancel_row()]))
         return True
 
     if kind == "ad_ban_pkg":
         tid = int(st.get("target") or 0)
+        ban_code = st.get("ban_code")
         days = st.get("days")
+        permanent = bool(st.get("permanent"))
         ans = (text or "").strip().lower()
-        pkg = ans in ("بله", "اری", "آره", "yes", "y", "1", "true")
-        await _set_pending(game, pid, "ad_ban_reason", target=tid, days=days, pkg=pkg)
-        await reply(message, "دلیل بن را بنویسید:", ik([cancel_row()]))
+        pkg = ans in ("بله", "اری", "آره", "اره", "yes", "y", "1", "true")
+        if ans not in ("بله", "خیر", "اری", "آره", "اره", "نه", "no", "n", "yes", "y", "0", "1", "true", "false"):
+            await reply(message, "لطفاً فقط «بله» یا «خیر» بفرستید.")
+            return True
+        await _set_pending(
+            game, pid, "ad_ban_reason",
+            target=tid, ban_code=ban_code, days=days, permanent=permanent, pkg=pkg,
+        )
+        await reply(message, "مرحله ۴/۴ — دلیل بن را کامل بنویسید:", ik([cancel_row()]))
         return True
 
     if kind == "ad_ban_reason":
         tid = int(st.get("target") or 0)
+        ban_code = st.get("ban_code")
         days = st.get("days")
+        permanent = bool(st.get("permanent"))
         pkg = bool(st.get("pkg"))
         reason = (text or "").strip()
         if len(reason) < 2:
             await reply(message, "دلیل خیلی کوتاه است.")
             return True
         try:
-            if hasattr(game, "ban_player_flow"):
-                msg = await game.ban_player_flow(pid, tid, days, reason, pkg)
-            elif hasattr(game, "ban_player"):
-                msg = await game.ban_player(pid, tid, reason=reason, days=days)
-            else:
-                await game.db.execute(
-                    "UPDATE ng_players SET is_banned=1, ban_reason=$1 WHERE player_id=$2",
-                    (reason, tid),
-                )
-                msg = f"✅ بازیکن {tid} بن شد.\nدلیل: {reason}\nروز: {days if days else 'دائم'}"
+            msg = await game.ban(
+                pid,
+                int(tid),
+                reason,
+                ban_code=str(ban_code) if ban_code else None,
+                days=None if permanent else (int(days) if days is not None else None),
+                permanent=permanent,
+                unban_package=pkg,
+            )
+            # notify player + admin receipt
+            try:
+                ban = await game.get_ban_info(int(tid))
+            except Exception:
+                ban = None
+            if ban and hasattr(bot, "send_message"):
+                try:
+                    await bot.send_message(int(tid), game.format_ban_user_notice(ban, str(tid)))
+                except Exception:
+                    pass
+            if ban:
+                try:
+                    msg = game.format_ban_admin_receipt(ban)
+                except Exception:
+                    pass
             await adm.log_action(pid, "ban", tid, reason[:120])
         except Exception as e:
             msg = f"❌ {e}"
@@ -1934,27 +2027,39 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
 
     if kind == "ad_ban_search":
         code = (text or "").strip().lstrip("#")
+        ban = None
         try:
-            row = await game.db.fetchrow(
-                "SELECT * FROM ng_bans WHERE CAST(id AS TEXT)=$1 OR CAST(ban_code AS TEXT)=$1 ORDER BY id DESC LIMIT 1",
-                (code,),
-            )
+            if hasattr(game, "find_ban_by_code"):
+                ban = await game.find_ban_by_code(code)
+            elif hasattr(game, "get_ban_by_code"):
+                ban = await game.get_ban_by_code(code)
         except Exception:
-            row = None
+            ban = None
+        if not ban:
+            try:
+                row = await game.db.fetchrow(
+                    "SELECT * FROM ng_players WHERE ban_code=$1 ORDER BY player_id DESC LIMIT 1",
+                    (code,),
+                )
+                ban = dict(row) if row else None
+            except Exception:
+                ban = None
         await _clear_pending(game, pid)
-        if not row:
+        if not ban:
             await reply(message, "کد بن یافت نشد.")
             return True
-        await reply(
-            message,
-            f"کد بن: {row.get('ban_code') or row.get('id')}\n"
-            f"بازیکن: {row.get('player_id')}\n"
-            f"دلیل: {row.get('reason')}\n"
-            f"توسط: {row.get('by_id') or row.get('admin_id')}\n"
-            f"روز: {row.get('days')}\n"
-            f"پکیج: {row.get('unban_package')}",
-            ik([[("↩️", "ad:home")]]),
-        )
+        try:
+            text_out = game.format_ban_admin_receipt(ban)
+        except Exception:
+            text_out = (
+                f"کد بن: #{ban.get('ban_code') or code}\n"
+                f"بازیکن: {ban.get('player_id')}\n"
+                f"دلیل: {ban.get('ban_reason') or ban.get('reason')}\n"
+                f"توسط: {ban.get('banned_by')}\n"
+                f"روز: {ban.get('ban_days')}\n"
+                f"پکیج: {ban.get('unban_package')}"
+            )
+        await reply(message, str(text_out)[:3500], ik([[("↩️", "ad:home")]]))
         return True
 
 
@@ -1982,6 +2087,47 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
                 n += 1
             await adm.log_action(pid, "mass_money", 0, str(amt))
             msg = f"✅ به {n} کشور هر کدام {int(amt):,} اضافه شد."
+        except Exception as e:
+            msg = f"❌ {e}"
+        await _clear_pending(game, pid)
+        await reply(message, msg, ik([[("↩️", "ad:home")]]))
+        return True
+
+
+    if kind == "ad_mass_hp_amt":
+        raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        try:
+            amt = float(raw.replace(",", ""))
+        except Exception:
+            await reply(message, "عدد معتبر بفرستید.")
+            return True
+        if amt <= 0:
+            await reply(message, "مقدار باید مثبت باشد.")
+            return True
+        if not await adm.check_perm(pid, "mass.hp"):
+            await reply(message, "❌ مجوز ندارید.")
+            return True
+        try:
+            rows = await game.db.fetch(
+                """
+                SELECT country_code, hp, max_hp FROM ng_countries
+                WHERE owner_player_id IS NOT NULL AND COALESCE(is_destroyed,0)=0
+                """
+            )
+            n = 0
+            for r in rows or []:
+                cur = float(r.get("hp") or 0)
+                mx = float(r.get("max_hp") or 1000)
+                if mx <= 0:
+                    mx = 1000
+                new_hp = min(mx, cur + amt)
+                await game.db.execute(
+                    "UPDATE ng_countries SET hp=$1 WHERE country_code=$2",
+                    (new_hp, r["country_code"]),
+                )
+                n += 1
+            await adm.log_action(pid, "mass_hp", 0, f"+{amt} n={n}")
+            msg = f"✅ به {n} کشور تا +{int(amt)} اچ‌پی (با سقف max_hp) اعمال شد."
         except Exception as e:
             msg = f"❌ {e}"
         await _clear_pending(game, pid)
