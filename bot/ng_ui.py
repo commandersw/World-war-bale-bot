@@ -2256,7 +2256,10 @@ def register_handlers(bot, app_ctx: dict):
                     if code:
                         await reply(message, "شما هم‌اکنون یک کشور/گروهک دارید.", main_kb(owner))
                         return
-                    countries = await game.list_countries()
+                    countries = [
+                        c for c in await game.list_countries()
+                        if not game.is_hidden_country(c.get("country_code"), c)
+                    ]
                     free_c = [
                         c for c in countries
                         if not c.get("owner_player_id")
@@ -4454,7 +4457,7 @@ def register_handlers(bot, app_ctx: dict):
                 if not code:
                     await out("هنوز کشوری تحت فرمان شما نیست.")
                     return
-                countries = [c for c in await game.list_countries() if c.get("owner_player_id") and c["country_code"] != code]
+                countries = [c for c in await game.list_countries() if c.get("owner_player_id") and c["country_code"] != code and not game.is_hidden_country(c.get("country_code"), c)]
                 rows = [[(f"{c['flag']} {c['name_fa']}", f"ng:aidm:{c['country_code']}")] for c in countries]
                 rows.append(back_row())
                 await out("مقصد کمک مالی:", ik(rows))
@@ -4463,7 +4466,7 @@ def register_handlers(bot, app_ctx: dict):
                 if not code:
                     await out("هنوز کشوری تحت فرمان شما نیست.")
                     return
-                countries = [c for c in await game.list_countries() if c.get("owner_player_id") and c["country_code"] != code]
+                countries = [c for c in await game.list_countries() if c.get("owner_player_id") and c["country_code"] != code and not game.is_hidden_country(c.get("country_code"), c)]
                 rows = [[(f"{c['flag']} {c['name_fa']}", f"ng:aido:{c['country_code']}")] for c in countries]
                 rows.append(back_row())
                 await out("مقصد کمک نفتی (بشکه):", ik(rows))
@@ -4484,7 +4487,7 @@ def register_handlers(bot, app_ctx: dict):
                 if not code:
                     await out("هنوز کشوری تحت فرمان شما نیست.")
                     return
-                countries = [c for c in await game.list_countries() if c.get("owner_player_id") and c["country_code"] != code]
+                countries = [c for c in await game.list_countries() if c.get("owner_player_id") and c["country_code"] != code and not game.is_hidden_country(c.get("country_code"), c)]
                 rows = [[(f"{c['flag']} {c['name_fa']}", f"ng:aida:{c['country_code']}")] for c in countries]
                 rows.append(back_row())
                 await out("مقصد کمک نظامی:", ik(rows))

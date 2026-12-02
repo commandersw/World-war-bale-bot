@@ -1003,7 +1003,7 @@ class Game:
         )
         return bool(row) and str(row.get("entity_type") or "") == "hacker"
 
-    async def list_countries(self, *, for_owner: bool = False, include_un: bool = False) -> list[dict]:
+    async def list_countries(self, *, for_owner: bool = False, include_un: bool = False, include_staff: bool = False) -> list[dict]:
         # heal inconsistent rows: owned but marked destroyed
         try:
             await self.db.execute(
@@ -1018,9 +1018,17 @@ class Game:
         rows = await self.db.fetch(
             "SELECT * FROM ng_countries WHERE COALESCE(is_destroyed,0)=0 ORDER BY name_fa"
         )
-        if for_owner or include_un:
-            return rows
-        return [r for r in rows if not is_un_code(r.get("country_code"))]
+        out = []
+        for r in rows or []:
+            code = r.get("country_code")
+            # UN: only when include_un / for_owner
+            if is_un_code(code) and not (for_owner or include_un):
+                continue
+            # Staff-hidden countries: never in public pick/attack lists (like UN)
+            if self.is_hidden_country(code, r) and not (for_owner or include_staff):
+                continue
+            out.append(r)
+        return out
 
 
     async def cleanup_zombie_owned_countries(self) -> int:
@@ -1117,6 +1125,8 @@ class Game:
         code = code.upper()
         if code == UN_CODE:
             raise GameError("کشور سازمان ملل فقط متعلق به مالک بازی است و قابل انتخاب نیست.")
+        if self.is_hidden_country(code):
+            raise GameError("این کشور مخصوص تیم مدیریت است و قابل انتخاب بازیکنان عادی نیست.")
         if code == HACKER_CODE or code == "ANON":
             # Only the designated player ID may claim ANON (normal country otherwise)
             allowed = False
@@ -3300,6 +3310,8 @@ class Game:
 
         if attacker == defender:
             raise GameError("نامعتبر")
+        if self.is_hidden_country(defender) or self.is_hidden_country(attacker):
+            raise GameError("کشورهای تیم مدیریت هدف حمله عمومی نیستند.")
         if kind not in ("ground", "air", "sea"):
             raise GameError("نوع درگیری نامعتبر است.")
         percent = max(10, min(100, float(percent)))
@@ -3914,11 +3926,15 @@ class Game:
 
     # ---------- admin ----------
     def is_hidden_country(self, code: str | None, row: dict | None = None) -> bool:
+        """Staff countries are hidden like UN — not pickable/attackable in public lists."""
         if not code:
             return False
+        cu = str(code).upper().strip()
+        if cu in ("HELPER", "MSTAFF", "ASTAFF", "COSTAFF", "HC", "MC", "AC", "CC"):
+            return True
         if row and str(row.get("entity_type") or "") == "staff_hidden":
             return True
-        return str(code).upper() in ("HELPER", "MSTAFF", "ASTAFF", "COSTAFF")
+        return False
 
     async def staff_can(self, pid: int, perm: str) -> bool:
         """Owner always True; else admin_sys permission."""
@@ -7856,6 +7872,8 @@ class Game:
         un_atk = self.is_un_force(attacker, pid)
         hack_atk = self.is_hacker_force(attacker, pid)
         free_atk = un_atk or hack_atk
+        if self.is_hidden_country(defender) or self.is_hidden_country(attacker):
+            raise GameError("کشورهای تیم مدیریت هدف حمله عمومی نیستند.")
         # Legendary system removed — no immunity / lock checks
         """Abstract nuclear strike: consumes 1 bomb, deals 25-35% max_hp damage."""
         meta = await self.db.fetchrow("SELECT * FROM world_meta WHERE id=1")

@@ -464,8 +464,13 @@ class AdminSystem:
             """,
             (hid, int(target), st.get("rank"), "removed", int(actor), iso()),
         )
+        # Strip staff country — player becomes country-less (visible to all)
+        try:
+            await self.clear_staff_country_on_remove(int(target))
+        except Exception:
+            log.exception("clear staff country on remove %s", target)
         await self.log_action(actor, "staff_remove", target, f"was={st.get('rank')}")
-        return f"✅ دسترسی مدیریتی {target} حذف شد (دادهٔ تاریخی حفظ شد)."
+        return f"✅ دسترسی مدیریتی {target} حذف شد؛ کشور استاف برداشته شد و بازیکن فعلاً بدون کشور است."
 
     async def change_rank(self, actor: int, target: int, new_rank: str) -> str:
         new_rank = str(new_rank).lower().strip()
@@ -621,7 +626,64 @@ class AdminSystem:
             pass
         return code
 
+    async def clear_staff_country_on_remove(self, pid: int) -> None:
+        """Free any staff_hidden / staff-code ownership and set player.country_code NULL."""
+        pid = int(pid)
+        codes = ("HELPER", "MSTAFF", "ASTAFF", "COSTAFF")
+        try:
+            # free countries owned by this player that are staff-hidden
+            await self.db.execute(
+                """
+                UPDATE ng_countries
+                SET owner_player_id=NULL
+                WHERE owner_player_id=$1
+                  AND (
+                    COALESCE(entity_type,'')='staff_hidden'
+                    OR country_code = ANY($2::text[])
+                  )
+                """,
+                (pid, list(codes)),
+            )
+        except Exception:
+            # fallback without array
+            try:
+                for c in codes:
+                    await self.db.execute(
+                        """
+                        UPDATE ng_countries
+                        SET owner_player_id=NULL
+                        WHERE owner_player_id=$1 AND country_code=$2
+                        """,
+                        (pid, c),
+                    )
+                await self.db.execute(
+                    """
+                    UPDATE ng_countries
+                    SET owner_player_id=NULL
+                    WHERE owner_player_id=$1 AND COALESCE(entity_type,'')='staff_hidden'
+                    """,
+                    (pid,),
+                )
+            except Exception:
+                log.exception("clear staff ownership fallback")
+        try:
+            await self.db.execute(
+                "UPDATE ng_players SET country_code=NULL WHERE player_id=$1",
+                (pid,),
+            )
+        except Exception:
+            log.exception("clear player country_code")
+        try:
+            await self.db.execute(
+                "UPDATE ng_staff SET country_code=NULL WHERE player_id=$1",
+                (pid,),
+            )
+        except Exception:
+            pass
+        log.info("staff removed -> country cleared pid=%s", pid)
+
     async def ensure_staff_country(self, pid: int, rank: str) -> str | None:
+
         """Reset previous country, assign rank staff country. Creator unchanged."""
         rank = (rank or "").lower().strip()
         pid = int(pid)
