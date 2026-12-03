@@ -862,6 +862,7 @@ class AdminSystem:
 
 
     async def go_on_duty(self, pid: int) -> tuple[str, bool]:
+        await self.assert_not_jailed(int(pid))
         """Returns (message, newly_started)."""
         st = await self.get_staff(pid)
         rank = await self.get_rank(pid)

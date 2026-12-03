@@ -27,7 +27,42 @@ async def _ensure_admin_sys(game):
         return None
 
 
+async def _staff_blocked_by_jail(adm, pid: int) -> str | None:
+    """If staff/player is jailed, return FA message; else None."""
+    if not adm:
+        return None
+    try:
+        j = await adm.get_jail(int(pid))
+    except Exception:
+        j = None
+    if not j:
+        return None
+    left = "—"
+    try:
+        from modules.ng.admin_system import parse_iso, now_utc
+        end = parse_iso(j.get("end_at"))
+        if end:
+            sec = max(0, int((end - now_utc()).total_seconds()))
+            h, m = divmod(sec // 60, 60)
+            s = sec % 60
+            if h:
+                left = f"{h} ساعت و {m} دقیقه"
+            else:
+                left = f"{m} دقیقه و {s} ثانیه"
+    except Exception:
+        pass
+    reason = (j.get("reason") or "").strip()
+    extra = f"\nدلیل: {reason}" if reason else ""
+    return (
+        "🔒 شما در جیل هستید.\n"
+        f"⏳ زمان باقی‌مانده: {left}"
+        f"{extra}\n\n"
+        "تا پایان جیل نمی‌توانید از /admin ، /aduty و پنل مدیریت استفاده کنید."
+    )
+
+
 async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> bool:
+
     """Return True if handled."""
     t = (text or "").strip()
     low = t.lower().lstrip("/")
@@ -38,6 +73,10 @@ async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> b
     adm = await _ensure_admin_sys(game)
     if not adm:
         await reply(message, "❌ سیستم ادمین در دسترس نیست. چند لحظه بعد دوباره /aduty را بزنید.")
+        return True
+    blocked = await _staff_blocked_by_jail(adm, pid)
+    if blocked:
+        await reply(message, blocked)
         return True
     # Creator/primary owner always has access even without staff row
     rank = await adm.get_rank(pid)
@@ -101,6 +140,16 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
     adm = await _ensure_admin_sys(game)
     if not adm:
         await out("❌ سیستم ادمین آماده نیست.")
+        return True
+    blocked = await _staff_blocked_by_jail(adm, pid)
+    if blocked:
+        # alert-style if possible
+        try:
+            if hasattr(cq, "answer"):
+                await cq.answer(text=blocked[:180], show_alert=True)
+        except Exception:
+            pass
+        await out(blocked)
         return True
     rank = await adm.get_rank(pid)
     st = await adm.get_staff(pid)
@@ -1381,6 +1430,11 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
     if not adm:
         await _clear_pending(game, pid)
         await reply(message, "سیستم ادمین آماده نیست.")
+        return True
+    blocked = await _staff_blocked_by_jail(adm, pid)
+    if blocked:
+        await _clear_pending(game, pid)
+        await reply(message, blocked)
         return True
 
     if kind == "ad_force_country":
