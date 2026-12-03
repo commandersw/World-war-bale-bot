@@ -5,18 +5,18 @@ from modules.ng.store_service import store_categories_present, format_price, ite
 
 # Reply-keyboard labels (visible change for players)
 BTN_HOME = "🏠 خانه"
-BTN_COUNTRY = "🏛 کشور"
-BTN_ECO = "💰 اقتصاد"
-BTN_MIL = "⚔️ نظامی"
-BTN_SHOP = "🛒 فروشگاه"
-BTN_INV = "📦 انبار"
-BTN_WORLD = "🌍 جهان"
-BTN_MORE = "📂 بیشتر"
-BTN_GUIDE = "📖 راهنما"
+BTN_COUNTRY = "🏛 کشور من"
+BTN_ECO = "💰 وضعیت اقتصاد"
+BTN_MIL = "⚔️ بخش نظامی"
+BTN_SHOP = "🛒 فروشگاه جنگ"
+BTN_INV = "📦 انبار تجهیزات"
+BTN_WORLD = "🌍 نقشه جهان"
+BTN_MORE = "📂 بخش‌های بیشتر"
+BTN_GUIDE = "📖 راهنمای بازی"
 BTN_PICK = "🗺 انتخاب کشور"
 BTN_OWNER = "🛡 پنل مدیریت"
-BTN_ALLY = "🤝 اتحاد"
-BTN_TICKET = "🎫 تیکت"
+BTN_ALLY = "🤝 اتحاد نظامی"
+BTN_TICKET = "🎫 پشتیبانی"
 
 MAIN_REPLY_BUTTONS = {
     BTN_HOME, BTN_COUNTRY, BTN_ECO, BTN_MIL, BTN_SHOP, BTN_INV,
@@ -82,16 +82,16 @@ def more_hub_rows() -> list:
     return [
         [("⚔️ عملیات نظامی", "ng:v4:more:mil"), ("🕊 دیپلماسی", "ng:v4:more:diplo")],
         [("🛢 نفت و انرژی", "ng:v4:more:oil"), ("🏭 صنعت/کارگاه", "ng:v4:more:industry")],
-        [("📜 قانون و بیانیه", "ng:v4:more:docs"), ("📊 گزارش و دعوت", "ng:v4:more:info")],
+        [("📜 قانون‌ها و بیانیه‌ها", "ng:v4:more:docs"), ("📊 گزارش و دعوت", "ng:v4:more:info")],
         [("💎 حمایت", "ng:v4:more:support"), ("🎰 چرخ شانس", "ng:spin")],
-        [("🎫 تیکت پشتیبانی", "ng:tix:menu")],
+        [("🎫 پشتیبانی و تیکت", "ng:tix:menu")],
         [("🔙 بازگشت", "ng:back"), ("🏠 خانه", "ng:home")],
     ]
 
 
 def mil_menu_rows() -> list:
     return [
-        [("⚔️ حمله زمینی/هوایی/دریایی", "ng:atkmenu")],
+        [("⚔️ آغاز نبرد زمینی/هوایی/دریایی", "ng:atkmenu")],
         [("🏛 کنترل کشور", "ng:more:ctrl"), ("☢️ هسته‌ای", "ng:more:npt")],
         [("🔙 بازگشت", "ng:v4:more:hub"), ("🏠 خانه", "ng:home")],
     ]
@@ -115,7 +115,7 @@ def industry_menu_rows() -> list:
 
 def docs_menu_rows() -> list:
     return [
-        [("📢 بیانیه رسمی", "ng:stmt:new")],
+        [("📜 صدور بیانیه", "ng:stmt:new")],
         [("📋 قوانین کشور", "ng:ctrl:laws")],
         [("پیمان NPT", "ng:more:npt")],
         [("🔙 بازگشت", "ng:v4:more:hub"), ("🏠 خانه", "ng:home")],
@@ -208,16 +208,16 @@ def shop_qty_rows(item_code: str) -> list:
     return [
         row,
         [("✏️ تعداد دلخواه", f"ng:v4:qtyask:{item_code}")],
-        [("⬅️ برگشت به کالاها", f"ng:v4:shopback")],
+        [("🔙 بازگشت به کالاها", f"ng:v4:shopback")],
         [("🏠 خانه", "ng:home")],
     ]
 
 
 def shop_confirm_rows(item_code: str, qty: int) -> list:
     return [
-        [("✅ تأیید خرید", f"ng:v4:buy:{item_code}:{qty}")],
+        [("✅ تأیید و خرید", f"ng:v4:buy:{item_code}:{qty}")],
         [("✏️ تغییر تعداد", f"ng:v4:item:{item_code}")],
-        [("⬅️ انصراف", "ng:v4:shophome")],
+        [("❌ انصراف از خرید", "ng:v4:shophome")],
     ]
 
 

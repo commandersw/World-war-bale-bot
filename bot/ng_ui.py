@@ -47,32 +47,32 @@ def parse_amount(text) -> float:
     return float(s)
 
 
-BTN_MY = "🏛 کشور"
-BTN_ECO = "💰 اقتصاد"
-BTN_SHOP = "🛒 فروشگاه"
-BTN_INV = "📦 انبار"
+BTN_MY = "🏛 کشور من"
+BTN_ECO = "💰 وضعیت اقتصاد"
+BTN_SHOP = "🛒 فروشگاه جنگ"
+BTN_INV = "📦 انبار تجهیزات"
 BTN_MKT = "🌐 بازار آزاد"
 BTN_TRADE = "🚢 تجارت جهانی"
 BTN_DIPLO = "🤝 روابط خارجی"
 BTN_PEACE = "🕊 پیمان صلح"
-BTN_ATTACK = "⚔️ حمله"
-BTN_STMT = "📜 بیانیه رسمی"
-BTN_WORLD = "🌍 جهان"
+BTN_ATTACK = "⚔️ آغاز نبرد"
+BTN_STMT = "📜 صدور بیانیه"
+BTN_WORLD = "🌍 نقشه جهان"
 BTN_REPORT = "📊 گزارش‌ها"
 BTN_PICK = "🗺 انتخاب کشور"
 BTN_OWNER = "🛡 پنل مدیریت"
-BTN_TICKET = "🎫 تیکت"
-BTN_WORKSHOP = "🏭 کارگاه"
-BTN_ABOUT = "ℹ️ درباره ما"
-BTN_GUIDE = "📖 راهنما"
-BTN_REF = "🎁 دعوت کردن"
-BTN_ALLY = "🤝 اتحاد"
+BTN_TICKET = "🎫 پشتیبانی"
+BTN_WORKSHOP = "🏭 کارگاه صنعتی"
+BTN_ABOUT = "ℹ️ درباره ربات"
+BTN_GUIDE = "📖 راهنمای بازی"
+BTN_REF = "🎁 دعوت دوستان"
+BTN_ALLY = "🤝 اتحاد نظامی"
 BTN_CTRL = "🏛 کنترل کشور"
 BTN_TREATY = "⚖ پیمان‌ها"
 BTN_WALLET = "💰 کیف پول"
 BTN_DONATE = "💎 حمایت مالی"
-BTN_MORE = "📂 بیشتر"
-BTN_NPT = "پیمان NPT"
+BTN_MORE = "📂 بخش‌های بیشتر"
+BTN_NPT = "☢️ پیمان هسته‌ای"
 
 _pending: dict[int, dict] = {}
 
@@ -171,47 +171,150 @@ def main_kb(is_owner: bool = False, has_country: bool = False) -> MenuKeyboardMa
     return kb
 
 
+def button_style_for(label: str, explicit: str | None = None) -> str | None:
+    """Bale/Telegram-compatible glass button colors via style field.
+
+    style values (Bot API style / Bale glass):
+      - success → green (positive)
+      - danger  → red (negative)
+      - primary → blue/cyan (highlight)
+    """
+    if explicit in ("success", "danger", "primary"):
+        return explicit
+    t = str(label or "")
+    # negative / cancel / destructive
+    neg_keys = (
+        "لغو", "کنسل", "انصراف", "برگشت", "بازگشت", "بستن", "حذف", "رد",
+        "خیر", "نه", "قطع", "بن", "جیل", "مسدود", "❌", "🚫", "🗑", "🔒 بستن",
+        "off", "خاموش",
+    )
+    pos_keys = (
+        "تأیید", "تایید", "قبول", "ثبت", "خرید", "حمله", "شروع", "بله", "آره",
+        "ذخیره", "ارسال", "پرداخت", "فعال", "✅", "⚔️", "🛒", "💾", "➕",
+        "on", "روشن", "ادامه",
+    )
+    # priority: explicit emoji cues
+    if any(k in t for k in ("❌", "🗑", "🚫", "⛔")):
+        return "danger"
+    if any(k in t for k in ("✅", "✔️")):
+        return "success"
+    tl = t.lower()
+    for k in neg_keys:
+        if k in t or k in tl:
+            return "danger"
+    for k in pos_keys:
+        if k in t or k in tl:
+            return "success"
+    # navigation home mild primary
+    if "خانه" in t or "🏠" in t:
+        return "primary"
+    return None
+
+
+def _make_inline_button(label: str, data: str | None = None, *, url: str | None = None, style: str | None = None):
+    """Create InlineKeyboardButton and attach color style when supported."""
+    label = str(label)[:64]
+    style = button_style_for(label, style)
+    btn = None
+    if url:
+        try:
+            btn = InlineKeyboardButton(label, url=str(url)[:200])
+        except TypeError:
+            btn = InlineKeyboardButton(label, url=str(url)[:200])
+    else:
+        cb = str(data or "")[:64]
+        try:
+            btn = InlineKeyboardButton(label, callback_data=cb)
+        except TypeError:
+            try:
+                btn = InlineKeyboardButton(label, cb)
+            except Exception:
+                btn = InlineKeyboardButton(text=label, callback_data=cb)
+    if style and btn is not None:
+        # Attach style for Bale/Telegram glass colors (success/danger/primary)
+        try:
+            setattr(btn, "style", style)
+        except Exception:
+            try:
+                object.__setattr__(btn, "style", style)
+            except Exception:
+                pass
+        # Ensure serialization includes style
+        try:
+            orig = getattr(btn, "to_dict", None)
+            if callable(orig):
+                def _to_dict_styled(_btn=btn, _orig=orig, _style=style):
+                    try:
+                        d = _orig()
+                    except TypeError:
+                        d = _orig()
+                    if not isinstance(d, dict):
+                        d = {}
+                    d = dict(d)
+                    d["style"] = _style
+                    return d
+                try:
+                    btn.to_dict = _to_dict_styled  # type: ignore
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return btn
+
+
 def ik(rows: list) -> InlineKeyboardMarkup:
-    """Build inline keyboard. Each row must be list/tuple of (label, callback) pairs."""
+    """Build inline keyboard with optional glass colors.
+
+    Item formats per cell:
+      - (label, callback)
+      - (label, callback, style)  style in success|danger|primary
+      - {"text":..., "callback_data":..., "style":...}
+      - url buttons: data starting with http
+    """
     kb = InlineKeyboardMarkup()
     for ri, row in enumerate(rows or [], 1):
         if not row:
             continue
-        # If a single (label, data) was passed instead of a row, wrap it
-        if (
-            isinstance(row, (list, tuple))
-            and len(row) == 2
-            and not isinstance(row[0], (list, tuple))
-            and not isinstance(row[1], (list, tuple))
-        ):
-            row = [row]
         for item in row:
             try:
-                if not item:
+                style = None
+                label = data = None
+                if isinstance(item, dict):
+                    label = item.get("text") or item.get("label")
+                    data = item.get("callback_data") or item.get("data")
+                    style = item.get("style")
+                    url = item.get("url")
+                    if url:
+                        btn = _make_inline_button(label, url=url, style=style)
+                    else:
+                        btn = _make_inline_button(label, data, style=style)
+                    kb.add(btn, row=ri)
                     continue
-                if isinstance(item, (list, tuple)) and len(item) >= 2:
-                    label, data = item[0], item[1]
+                if isinstance(item, (list, tuple)):
+                    if len(item) >= 3:
+                        label, data, style = item[0], item[1], item[2]
+                    elif len(item) == 2:
+                        label, data = item[0], item[1]
+                    elif len(item) == 1:
+                        label, data = item[0], item[0]
+                    else:
+                        continue
                 else:
                     continue
-                if label:
-                    ds = str(data)
-                    if ds.startswith("http://") or ds.startswith("https://") or ds.startswith("ble.ir/"):
-                        if ds.startswith("ble.ir/"):
-                            ds = "https://" + ds
-                        try:
-                            kb.add(InlineKeyboardButton(str(label)[:64], url=ds[:200]), row=ri)
-                        except TypeError:
-                            # older API may use different kw
-                            try:
-                                kb.add(InlineKeyboardButton(str(label)[:64], ds[:200]), row=ri)
-                            except Exception:
-                                kb.add(InlineKeyboardButton(str(label)[:64], callback_data=("ng:joinurl:" + ds)[:64]), row=ri)
-                    else:
-                        kb.add(InlineKeyboardButton(str(label)[:64], callback_data=str(data)[:64]), row=ri)
+                ds = str(data) if data is not None else ""
+                if ds.startswith("http://") or ds.startswith("https://") or ds.startswith("ble.ir/") or ds.startswith("www."):
+                    if ds.startswith("www.") or ds.startswith("ble.ir/"):
+                        ds = "https://" + ds
+                    btn = _make_inline_button(str(label), url=ds, style=style)
+                else:
+                    btn = _make_inline_button(str(label), ds, style=style)
+                if btn is not None:
+                    kb.add(btn, row=ri)
             except Exception:
                 log.exception("ik button skip bad item=%r", item)
                 continue
     return kb
+
 
 
 
@@ -225,11 +328,11 @@ def more_menu_text() -> str:
 
 def back_row():
     """Back goes to previous screen; Home goes to main menu."""
-    return [("🔙 بازگشت", "ng:back"), ("🏠 خانه", "ng:home")]
+    return [("🔙 بازگشت", "ng:back", "danger"), ("🏠 خانه", "ng:home", "primary")]
 
 
 def cancel_row():
-    return [("❌ انصراف", "ng:cancel"), ("🏠 خانه", "ng:home")]
+    return [("❌ انصراف", "ng:cancel", "danger"), ("🏠 خانه", "ng:home", "primary")]
 
 
 def banned_kb():
