@@ -1025,28 +1025,44 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
 
     # Staff management hub
     if data == "ad:staffmgmt" or data == "ad:helpers":
+        if not (
+            await adm.check_perm(pid, "helpers.manage")
+            or await adm.check_perm(pid, "staff.add_helper")
+            or await adm.check_perm(pid, "staff.manage")
+            or await adm.check_perm(pid, "staff.promote_limited")
+            or (hasattr(game, "is_primary_owner") and game.is_primary_owner(pid))
+        ):
+            await out("❌ مجوز مدیریت استاف ندارید.")
+            return True
         my_rank = (await adm.get_rank(pid) or "helper").lower()
         ranks = adm.assignable_ranks_for(my_rank)
         rows = []
         if ranks:
             for rk in ranks:
                 rows.append([(f"➕ افزودن {rank_label(rk)}", f"ad:staffadd:{rk}")])
-            rows.append([("➖ حذف استاف", "ad:staffrm")])
+            rows.append([("➖ حذف استاف (در محدوده رنک شما)", "ad:staffrm")])
+        else:
+            rows.append([("— رنکی برای اعطا ندارید —", "ad:home")])
         rows.append([("📋 لیست استاف", "ad:owner:list"), ("↩️", "ad:home")])
-        await out("🛡 مدیریت استاف — افزودن/حذف بر اساس رنک شما", _ik(rows))
+        await out(
+            "🛡 مدیریت استاف\n"
+            "افزودن/حذف با @یوزرنیم یا آیدی عددی\n"
+            f"رنک‌های قابل‌اعطا برای شما: {', '.join(rank_label(r) for r in ranks) or '—'}",
+            _ik(rows),
+        )
         return True
 
     if data.startswith("ad:staffadd:"):
         rk = data.split(":")[-1]
         from bot.ng_ui import _set_pending, cancel_row
         await _set_pending(game, pid, "ad_staff_add_id", rank=rk)
-        await out(f"ایدی عددی یا @یوزرنیم برای رنک «{rank_label(rk)}» را بفرستید:", _ik([cancel_row()]))
+        await out(f"برای رنک «{rank_label(rk)}» آیدی عددی یا @یوزرنیم را بفرستید:\nمثال: 123456789 یا @username", _ik([cancel_row()]))
         return True
 
     if data == "ad:staffrm":
         from bot.ng_ui import _set_pending, cancel_row
         await _set_pending(game, pid, "ad_staff_remove_id")
-        await out("ایدی استاف فعلی (@ یا عددی) را برای حذف بفرستید:", _ik([cancel_row()]))
+        await out("آیدی عددی یا @یوزرنیم استاف برای حذف را بفرستید:\nمثال: 123456789 یا @username", _ik([cancel_row()]))
         return True
 
     if data.startswith("ad:staffrmgo:"):
@@ -1065,13 +1081,17 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             await out("❌ مجوز ندارید.")
             return True
         try:
-            if hasattr(game, "pay_all_daily_income"):
+            if hasattr(game, "daily_payout_all"):
+                n = await game.daily_payout_all(force=True)
+                msg = f"✅ پرداخت حقوق روزانه انجام شد.\nتعداد کشور/حساب پرداخت‌شده: {int(n or 0)}"
+            elif hasattr(game, "pay_all_daily_income"):
                 msg = await game.pay_all_daily_income(pid)
             elif hasattr(game, "run_daily_payout"):
                 msg = await game.run_daily_payout(force=True)
             else:
                 msg = "متد پرداخت روزانه در دسترس نیست."
         except Exception as e:
+            log.exception("paydaily")
             msg = f"❌ {e}"
         await out(str(msg)[:3500], _ik([[("↩️", "ad:home")]]))
         return True

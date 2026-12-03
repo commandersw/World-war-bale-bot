@@ -503,6 +503,8 @@ class AdminSystem:
         if not (
             await self.check_perm(actor, "staff.manage")
             or await self.check_perm(actor, "staff.promote_limited")
+            or await self.check_perm(actor, "helpers.manage")
+            or await self.check_perm(actor, "staff.add_helper")
             or (self.game and getattr(self.game, "is_primary_owner", lambda x: False)(actor))
             or (self.game and getattr(self.game, "is_owner", lambda x: False)(actor))
         ):
@@ -540,13 +542,25 @@ class AdminSystem:
         return f"✅ بازیکن {target} با رنک {rank_label(rank)} به تیم مدیریت اضافه شد."
 
     async def remove_staff(self, actor: int, target: int) -> str:
-        if not await self.check_perm(actor, "staff.manage") and not (
-            self.game and self.game.is_primary_owner(actor)
-        ):
-            raise PermissionError("فقط Creator")
         st = await self.get_staff(target)
         if not st:
             raise ValueError("این کاربر در تیم مدیریت نیست.")
+        ar = await self.get_rank(actor)
+        target_rank = str(st.get("rank") or "").lower()
+        is_owner = bool(self.game and getattr(self.game, "is_primary_owner", lambda x: False)(actor))
+        can_full = await self.check_perm(actor, "staff.manage") or is_owner
+        can_limited = (
+            await self.check_perm(actor, "helpers.manage")
+            or await self.check_perm(actor, "staff.add_helper")
+            or await self.check_perm(actor, "staff.promote_limited")
+        )
+        if not can_full and not can_limited:
+            raise PermissionError("مجوز حذف استاف ندارید")
+        # limited ranks may only remove ranks they can assign
+        if not can_full:
+            allowed = set(ASSIGNABLE_RANKS.get((ar or "").lower(), []) or [])
+            if target_rank not in allowed:
+                raise PermissionError("فقط می‌توانید رنک‌های زیرمجموعه خود را حذف کنید.")
         # end duty if active
         if str(st.get("duty_status")) == "on":
             await self.go_off_duty(int(target), announce=False)
