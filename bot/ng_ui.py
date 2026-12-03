@@ -253,11 +253,24 @@ def ticket_owner_menu_kb():
         back_row(),
     ]
 
+def ticket_user_view_kb(tid: int, *, is_open: bool = True):
+    rows = []
+    if is_open:
+        rows.append([("✉️ پاسخ", f"ng:tix:reply:{int(tid)}")])
+    else:
+        rows.append([("🗑 حذف از لیست من", f"ng:tix:hide:{int(tid)}")])
+    rows.append([("📬 تیکت‌های من", "ng:tix:mine")])
+    rows.append([("🏠 خانه", "ng:home")])
+    return rows
+
+
 def ticket_owner_view_kb(tid: int, *, is_open: bool = True):
     rows = []
     if is_open:
         rows.append([("✉️ پاسخ به کاربر", f"ng:otix:reply:{int(tid)}")])
         rows.append([("🔒 بستن تیکت", f"ng:otix:close:{int(tid)}")])
+    else:
+        rows.append([("🗑 حذف تیکت", f"ng:otix:del:{int(tid)}")])
     rows.append([("📂 لیست باز", "ng:otix:openlist"), ("⏳ بی‌پاسخ", "ng:otix:unans")])
     rows.append([("🎫 منوی تیکت‌ها", "ng:otix")])
     rows.append(back_row())
@@ -6246,6 +6259,22 @@ def register_handlers(bot, app_ctx: dict):
                 kb.append(back_row())
                 await out("📬 تیکت‌های شما:", ik(kb), force_new=True)
                 return
+            if data.startswith("ng:tix:hide:"):
+                try:
+                    tid = int(str(data).split(":")[-1])
+                except Exception:
+                    await out("❌ شناسه نامعتبر.", force_new=True)
+                    return
+                try:
+                    msg = await game.hide_ticket_for_user(tid, pid)
+                except GameError as e:
+                    msg = f"❌ {e}"
+                except Exception as e:
+                    log.exception("hide ticket")
+                    msg = f"❌ {e}"
+                await out(msg, ik(ticket_user_inline()), force_new=True)
+                return
+
             if data == "ng:tix:new":
                 await _set_pending(game, pid, "ticket_new_body")
                 await out("✍️ متن تیکت را بنویسید:\n(حداقل ۳ کاراکتر)", ik([cancel_row()]), force_new=True)
@@ -6257,12 +6286,15 @@ def register_handlers(bot, app_ctx: dict):
                     await out("❌ تیکت یافت نشد.", force_new=True)
                     return
                 msgs = await game.ticket_messages(tid)
+                try:
+                    ident = await game.format_player_identity(int(t.get("player_id") or 0))
+                    t = dict(t)
+                    t["player_label"] = ident
+                except Exception:
+                    pass
                 body = game.format_ticket_thread(t, msgs)
-                rows = []
-                if t.get("status") == "open":
-                    rows.append([("✉️ پاسخ", f"ng:tix:reply:{tid}")])
-                rows.append(back_row())
-                await out(body, ik(rows), force_new=True)
+                is_open = (t.get("status") or "") == "open"
+                await out(body, ik(ticket_user_view_kb(tid, is_open=is_open)), force_new=True)
                 return
             if data.startswith("ng:tix:reply:"):
                 tid = int(data.split(":")[-1])
@@ -6291,6 +6323,24 @@ def register_handlers(bot, app_ctx: dict):
                 if not rows_t:
                     await out("تیکت بازی نیست.", ik([[("🎫 تیکت‌ها", "ng:otix")], back_row()]), force_new=True)
                     return
+                kb = []
+                lines = ["📂 تیکت‌های باز:", ""]
+                for t in rows_t:
+                    try:
+                        ident = await game.format_player_identity(int(t.get("player_id") or 0))
+                    except Exception:
+                        ident = str(t.get("player_id"))
+                    subj = (t.get("subject") or "")[:20]
+                    lines.append(f"#{t['id']} — {ident} — {subj}")
+                    kb.append([(f"#{t['id']} | {ident}"[:60], f"ng:otix:view:{t['id']}")])
+                kb.append([("🎫 تیکت‌ها", "ng:otix")])
+                kb.append(back_row())
+                await out("\n".join(lines), ik(kb), force_new=True)
+                return
+                rows_t = await game.list_open_tickets()
+                if not rows_t:
+                    await out("تیکت بازی نیست.", ik([[("🎫 تیکت‌ها", "ng:otix")], back_row()]), force_new=True)
+                    return
                 kb = [[(f"#{t['id']} | u:{t['player_id']} | {(t.get('subject') or '')[:20]}", f"ng:otix:view:{t['id']}")] for t in rows_t[:20]]
                 kb.append([("🎫 تیکت‌ها", "ng:otix")])
                 kb.append(back_row())
@@ -6300,6 +6350,23 @@ def register_handlers(bot, app_ctx: dict):
                 if not owner and not await game.staff_can(pid, "tickets.handle"):
                     await out("❌ مجاز نیستید", force_new=True)
                     return
+                rows_t = await game.list_unanswered_tickets()
+                if not rows_t:
+                    await out("موردی نیست.", ik([[("🎫 تیکت‌ها", "ng:otix")], back_row()]), force_new=True)
+                    return
+                kb = []
+                lines = ["⏳ بی‌پاسخ:", ""]
+                for t in rows_t:
+                    try:
+                        ident = await game.format_player_identity(int(t.get("player_id") or 0))
+                    except Exception:
+                        ident = str(t.get("player_id"))
+                    lines.append(f"#{t['id']} — {ident}")
+                    kb.append([(f"#{t['id']} | {ident}"[:60], f"ng:otix:view:{t['id']}")])
+                kb.append([("🎫 تیکت‌ها", "ng:otix")])
+                kb.append(back_row())
+                await out("\n".join(lines), ik(kb), force_new=True)
+                return
                 rows_t = await game.list_unanswered_tickets()
                 if not rows_t:
                     await out("مورد جواب‌نداده‌ای نیست.", ik([[("🎫 تیکت‌ها", "ng:otix")], back_row()]), force_new=True)
@@ -6335,6 +6402,21 @@ def register_handlers(bot, app_ctx: dict):
                 _pending[pid] = {"kind": "ticket_reply_body", "ticket_id": tid, "is_admin": True}
                 await out("پاسخ ادمین را بنویسید:", ik([cancel_row()]), force_new=True)
                 return
+            if data.startswith("ng:otix:del:"):
+                if not owner and not await game.staff_can(pid, "tickets.handle"):
+                    await out("❌ مجاز نیستید", force_new=True)
+                    return
+                try:
+                    tid = int(str(data).split(":")[-1])
+                    msg = await game.delete_ticket_admin(tid, pid)
+                except GameError as e:
+                    msg = f"❌ {e}"
+                except Exception as e:
+                    log.exception("otix del")
+                    msg = f"❌ {e}"
+                await out(msg, ik(ticket_owner_menu_kb()), force_new=True)
+                return
+
             if data.startswith("ng:otix:close:"):
                 if not owner and not await game.staff_can(pid, "tickets.handle"):
                     await out("❌ مجاز نیستید", force_new=True)

@@ -461,6 +461,30 @@ class AdminSystem:
         rank = await self.get_rank(pid)
         return has_perm(rank, perm)
 
+    async def format_staff_list_line(self, s: dict) -> str:
+        """@username | name | rank — prefer username over numeric id."""
+        pid = int(s.get("player_id") or 0)
+        un = ""
+        name = ""
+        try:
+            row = await self.db.fetchrow(
+                "SELECT username, display_name FROM ng_players WHERE player_id=$1",
+                (pid,),
+            )
+            if row:
+                un = (row.get("username") or "").strip().lstrip("@")
+                name = (row.get("display_name") or "").strip()
+        except Exception:
+            pass
+        rk = rank_label(s.get("rank") or "")
+        if un and name and name.lstrip("@") != un:
+            return f"@{un} | {name} | {rk}"
+        if un:
+            return f"@{un} | {rk}"
+        if name:
+            return f"{name} | {rk}"
+        return f"#{pid} | {rk}"
+
     async def list_staff(self) -> list[dict]:
         try:
             rows = await self.db.fetch(

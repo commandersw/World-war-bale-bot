@@ -315,16 +315,44 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         if not rows:
             lines.append("موردی نیست.")
         for r in rows or []:
-            lines.append(
-                f"#{r['id']} — بازیکن {r.get('player_id')} — {r.get('status')} — "
-                f"{(r.get('subject') or '')[:40]}"
-            )
-            btns.append([(f"#{r['id']} بازیکن {r.get('player_id')}", f"ad:tix:{r['id']}")])
+            try:
+                ident = await game.format_player_identity(int(r.get("player_id") or 0))
+            except Exception:
+                ident = str(r.get("player_id"))
+            subj = (r.get("subject") or "")[:32]
+            lines.append(f"#{r['id']} — {ident} — {subj}")
+            btn_lab = f"#{r['id']} | {ident}"[:60]
+            btns.append([(btn_lab, f"ad:tix:{r['id']}")])
+        btns.append([("🗂 تیکت‌های بسته‌شده", "ad:tickets_closed")])
         btns.append([("↩️ پنل اصلی", "ad:home")])
         await out("\n".join(lines), _ik(btns))
         return True
 
-    if data.startswith("ad:tix:") and not data.startswith("ad:tixok:") and not data.startswith("ad:tixreply:") and not data.startswith("ad:tixclose:"):
+    if data == "ad:tickets_closed":
+        if not await adm.check_perm(pid, "tickets.handle"):
+            await out("❌ مجوز تیکت ندارید.")
+            return True
+        try:
+            rows = await game.list_closed_tickets(30)
+        except Exception:
+            log.exception("list_closed_tickets")
+            rows = []
+        lines = ["🗂 تیکت‌های بسته‌شده:", ""]
+        btns = []
+        if not rows:
+            lines.append("موردی نیست.")
+        for r in rows or []:
+            try:
+                ident = await game.format_player_identity(int(r.get("player_id") or 0))
+            except Exception:
+                ident = str(r.get("player_id"))
+            lines.append(f"#{r['id']} — {ident}")
+            btns.append([(f"#{r['id']} | {ident}"[:55], f"ad:tix:{r['id']}")])
+        btns.append([("🎫 تیکت‌های باز", "ad:tickets"), ("↩️", "ad:home")])
+        await out("\n".join(lines), _ik(btns))
+        return True
+
+    if data.startswith("ad:tix:") and not data.startswith("ad:tixok:") and not data.startswith("ad:tixreply:") and not data.startswith("ad:tixclose:") and not data.startswith("ad:tixdel:"):
         tid = int(data.split(":")[-1])
         try:
             row = await game.get_ticket(tid)
@@ -337,26 +365,38 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             msgs = await game.ticket_messages(tid, limit=10)
         except Exception:
             msgs = []
+        try:
+            ident = await game.format_player_identity(int(row.get("player_id") or 0))
+        except Exception:
+            ident = str(row.get("player_id"))
+        try:
+            acceptor = row.get("accepted_by") or row.get("handled_by")
+            acceptor_s = await game.format_player_identity(int(acceptor)) if acceptor else "—"
+        except Exception:
+            acceptor_s = str(row.get("accepted_by") or row.get("handled_by") or "—")
         lines = [
             f"🎫 تیکت #{tid}",
-            f"بازیکن: {row.get('player_id')}",
+            f"کاربر: {ident}",
             f"وضعیت: {row.get('status')}",
             f"موضوع: {row.get('subject') or '—'}",
-            f"پذیرش‌کننده: {row.get('accepted_by') or row.get('handled_by') or '—'}",
+            f"پذیرش‌کننده: {acceptor_s}",
             "",
             "آخرین پیام‌ها:",
         ]
         for m in msgs or []:
             who = "ادمین" if int(m.get("is_admin") or 0) else "کاربر"
             lines.append(f"• [{who}] {(m.get('body') or '')[:200]}")
-        await out(
-            "\n".join(lines),
-            _ik([
-                [("✅ قبول", f"ad:tixok:{tid}"), ("💬 پاسخ", f"ad:tixreply:{tid}")],
-                [("🔒 بستن", f"ad:tixclose:{tid}")],
-                [("↩️ تیکت‌ها", "ad:tickets"), ("↩️ پنل", "ad:home")],
-            ]),
-        )
+        kb_rows = []
+        st_t = (row.get("status") or "").lower()
+        if st_t == "open":
+            kb_rows.append([("✅ قبول", f"ad:tixok:{tid}")])
+            kb_rows.append([("💬 پاسخ", f"ad:tixreply:{tid}")])
+            kb_rows.append([("🔒 بستن", f"ad:tixclose:{tid}")])
+        else:
+            kb_rows.append([("🗑 حذف از لیست", f"ad:tixdel:{tid}")])
+        kb_rows.append([("🗂 بسته‌شده‌ها", "ad:tickets_closed"), ("🎫 باز", "ad:tickets")])
+        kb_rows.append([("↩️ پنل", "ad:home")])
+        await out("\n".join(lines), _ik(kb_rows))
         return True
 
     if data.startswith("ad:tixok:"):
@@ -400,6 +440,18 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         from bot.ng_ui import _set_pending, cancel_row
         await _set_pending(game, pid, "ad_tix_reply", ticket_id=tid)
         await out(f"پاسخ تیکت #{tid} را بنویسید:", _ik([cancel_row(), [("↩️", f"ad:tix:{tid}")]]))
+        return True
+
+    if data.startswith("ad:tixdel:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "tickets.handle"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            msg = await game.delete_ticket_admin(tid, pid)
+        except Exception as e:
+            msg = f"❌ {e}"
+        await out(msg, _ik([[("🗂 بسته‌شده‌ها", "ad:tickets_closed"), ("🎫 باز", "ad:tickets")]]))
         return True
 
     if data.startswith("ad:tixclose:"):
@@ -634,12 +686,16 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             await out("❌ مجوز ندارید.")
             return True
         staff = await adm.list_staff()
-        helpers = [s for s in staff if s.get("rank") in ("helper", "helper_manager")]
+        helpers = [s for s in (staff or []) if s.get("rank") in ("helper", "helper_manager")]
         lines = ["🛡 Helperها:", ""]
         btns = []
         for s in helpers:
             lines.append(f"• {s['player_id']} — {rank_label(s.get('rank'))} — {s.get('duty_status')}")
-            btns.append([(f"{s['player_id']}", f"ad:staff:{s['player_id']}")])
+            try:
+                lab = await adm.format_staff_list_line(s)
+            except Exception:
+                lab = str(s.get("player_id"))
+            btns.append([(lab[:60], f"ad:staff:{s['player_id']}")])
         btns.append([("↩️ پنل", "ad:home")])
         await out("\n".join(lines) if helpers else "Helperای ثبت نشده.", _ik(btns))
         return True
@@ -826,12 +882,14 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             staff = await adm.list_staff()
             lines = ["📋 تیم مدیریت:", ""]
             btns = []
-            for s in staff:
-                lines.append(
-                    f"• {s['player_id']} — {rank_label(s.get('rank'))} — "
-                    f"{'On' if s.get('duty_status')=='on' else 'Off'}"
-                )
-                btns.append([(f"{s['player_id']} {rank_label(s.get('rank'))}", f"ad:staff:{s['player_id']}")])
+            for s in staff or []:
+                try:
+                    lab = await adm.format_staff_list_line(s)
+                except Exception:
+                    lab = f"#{s.get('player_id')} | {rank_label(s.get('rank'))}"
+                duty = "🟢 On" if s.get("duty_status") == "on" else "⚪ Off"
+                lines.append(f"• {lab} — {duty}")
+                btns.append([(lab[:60], f"ad:staff:{s['player_id']}")])
             btns.append([("↩️", "ad:owner")])
             await out("\n".join(lines) if staff else "خالی", _ik(btns))
             return True

@@ -4774,10 +4774,21 @@ class Game:
 
     async def list_tickets_for_user(self, pid: int) -> list[dict]:
         await self.ensure_ban_ticket_schema()
-        return await self.db.fetch(
-            "SELECT * FROM ng_tickets WHERE player_id=$1 ORDER BY updated_at DESC LIMIT 20",
-            (int(pid),),
-        )
+        await self.ensure_ticket_user_deleted_col()
+        try:
+            return await self.db.fetch(
+                """
+                SELECT * FROM ng_tickets
+                WHERE player_id=$1 AND COALESCE(user_deleted,0)=0
+                ORDER BY updated_at DESC LIMIT 30
+                """,
+                (int(pid),),
+            )
+        except Exception:
+            return await self.db.fetch(
+                "SELECT * FROM ng_tickets WHERE player_id=$1 ORDER BY updated_at DESC LIMIT 20",
+                (int(pid),),
+            )
 
     async def list_open_tickets(self) -> list[dict]:
         await self.ensure_ban_ticket_schema()
@@ -4797,6 +4808,114 @@ class Game:
     async def get_ticket(self, ticket_id: int) -> dict | None:
         await self.ensure_ban_ticket_schema()
         return await self.db.fetchrow("SELECT * FROM ng_tickets WHERE id=$1", (int(ticket_id),))
+
+    async def ensure_ticket_user_deleted_col(self) -> None:
+        try:
+            await self.db.execute(
+                "ALTER TABLE ng_tickets ADD COLUMN IF NOT EXISTS user_deleted INTEGER NOT NULL DEFAULT 0"
+            )
+        except Exception:
+            log.exception("ensure user_deleted col")
+
+    async def format_player_identity(self, pid: int | None) -> str:
+        """Prefer @username + display name + country; numeric id only as fallback."""
+        if not pid:
+            return "—"
+        pid = int(pid)
+        row = None
+        try:
+            row = await self.db.fetchrow(
+                """
+                SELECT p.player_id, p.username, p.display_name, p.country_code,
+                       c.name AS country_name
+                FROM ng_players p
+                LEFT JOIN ng_countries c ON c.country_code = p.country_code
+                WHERE p.player_id=$1
+                """,
+                (pid,),
+            )
+        except Exception:
+            try:
+                row = await self.db.fetchrow(
+                    "SELECT player_id, username, display_name, country_code FROM ng_players WHERE player_id=$1",
+                    (pid,),
+                )
+            except Exception:
+                row = None
+        if not row:
+            return f"#{pid}"
+        un = (row.get("username") or "").strip().lstrip("@")
+        name = (row.get("display_name") or "").strip()
+        country = (row.get("country_name") or row.get("country_code") or "").strip() or "بدون کشور"
+        parts = []
+        if un:
+            parts.append(f"@{un}")
+        if name and name.lstrip("@") != un:
+            parts.append(name)
+        parts.append(country)
+        if not un:
+            parts.insert(0, f"#{pid}")
+        return " | ".join(parts)
+
+    async def format_ticket_header(self, ticket: dict) -> str:
+        tid = int(ticket.get("id") or 0)
+        pid = int(ticket.get("player_id") or 0)
+        ident = await self.format_player_identity(pid)
+        st = ticket.get("status") or "—"
+        subj = (ticket.get("subject") or "—")[:80]
+        return (
+            f"🎫 تیکت #{tid}\n"
+            f"کاربر: {ident}\n"
+            f"وضعیت: {st}\n"
+            f"موضوع: {subj}"
+        )
+
+    async def list_closed_tickets(self, limit: int = 30) -> list[dict]:
+        await self.ensure_ban_ticket_schema()
+        return await self.db.fetch(
+            """
+            SELECT * FROM ng_tickets
+            WHERE status='closed'
+            ORDER BY COALESCE(closed_at, updated_at) DESC
+            LIMIT $1
+            """,
+            (int(limit),),
+        )
+
+    async def hide_ticket_for_user(self, ticket_id: int, pid: int) -> str:
+        """Player hides a closed ticket from «تیکت‌های من»."""
+        await self.ensure_ban_ticket_schema()
+        await self.ensure_ticket_user_deleted_col()
+        t = await self.get_ticket(ticket_id)
+        if not t:
+            raise GameError("تیکت یافت نشد")
+        if int(t.get("player_id") or 0) != int(pid):
+            raise GameError("مجاز نیستید")
+        if (t.get("status") or "") != "closed":
+            raise GameError("فقط تیکت بسته‌شده را می‌توانید حذف کنید")
+        await self.db.execute(
+            "UPDATE ng_tickets SET user_deleted=1, updated_at=$1 WHERE id=$2",
+            (self._now_iso(), int(ticket_id)),
+        )
+        return f"✅ تیکت #{int(ticket_id)} از لیست شما حذف شد."
+
+    async def delete_ticket_admin(self, ticket_id: int, actor: int) -> str:
+        """Staff/owner permanently removes a closed ticket from admin views."""
+        if not await self.staff_can(actor, "tickets.handle"):
+            raise GameError("مجاز نیستید")
+        await self.ensure_ban_ticket_schema()
+        t = await self.get_ticket(ticket_id)
+        if not t:
+            raise GameError("تیکت یافت نشد")
+        if (t.get("status") or "") != "closed":
+            raise GameError("فقط تیکت بسته‌شده قابل حذف است")
+        try:
+            await self.db.execute("DELETE FROM ng_ticket_messages WHERE ticket_id=$1", (int(ticket_id),))
+        except Exception:
+            log.exception("delete ticket messages")
+        await self.db.execute("DELETE FROM ng_tickets WHERE id=$1", (int(ticket_id),))
+        return f"✅ تیکت #{int(ticket_id)} حذف شد."
+
 
     async def ticket_messages(self, ticket_id: int, limit: int = 15) -> list[dict]:
         await self.ensure_ban_ticket_schema()
@@ -4986,7 +5105,7 @@ class Game:
         return False
 
     async def notify_ticket_closed_and_review(self, ticket_id: int, player_id: int) -> None:
-        """Send the standard close notice, then official Bale review form."""
+        """Send the standard close notice, then official Bale review form every time."""
         uid = int(player_id)
         tid = int(ticket_id)
         text = (
@@ -5000,10 +5119,14 @@ class Game:
                 await bot.send_message(uid, text)
             except Exception:
                 log.exception("ticket close notify user=%s ticket=%s", uid, tid)
-        # Immediately after the notice — official review form
+        # Always request official review form (every closed ticket)
         try:
             ok = await self.ask_bale_review(uid, delay_seconds=0)
             log.info("ticket close askReview ticket=%s user=%s ok=%s", tid, uid, ok)
+            if not ok:
+                # second attempt with delay 1s
+                ok2 = await self.ask_bale_review(uid, delay_seconds=1)
+                log.info("ticket close askReview retry ticket=%s user=%s ok=%s", tid, uid, ok2)
         except Exception:
             log.exception("ticket close askReview ticket=%s user=%s", tid, uid)
 
@@ -5036,7 +5159,7 @@ class Game:
     def format_ticket_thread(self, ticket: dict, messages: list[dict]) -> str:
         lines = [
             f"🎫 تیکت #{ticket.get('id')} — وضعیت: {ticket.get('status')}",
-            f"کاربر: {ticket.get('player_id')}",
+            f"کاربر: {ticket.get('player_label') or ticket.get('player_id')}",
             f"موضوع: {ticket.get('subject') or '—'}",
             "────────────",
         ]
