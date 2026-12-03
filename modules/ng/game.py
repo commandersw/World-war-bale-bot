@@ -4855,6 +4855,99 @@ class Game:
             )
         return "✅ پیام ثبت شد."
 
+    async def ask_bale_review(self, user_id: int, delay_seconds: int = 3) -> bool:
+        """Official Bale askReview form for a user (not a custom rating UI).
+
+        API: POST https://tapi.bale.ai/bot<token>/askReview
+        Body: {"userId": <int>, "delaySeconds": <int>}
+        Also accepts snake_case variants used by some wrappers.
+        """
+        uid = int(user_id)
+        delay = max(0, min(int(delay_seconds), 60))
+        bot = getattr(self, "_bot_ref", None) or getattr(self, "bot", None)
+        # 1) SDK methods if present
+        if bot is not None:
+            for name in ("ask_review", "askReview", "ask_Review"):
+                fn = getattr(bot, name, None)
+                if not callable(fn):
+                    continue
+                try:
+                    res = fn(uid, delay)
+                    if hasattr(res, "__await__"):
+                        res = await res
+                    log.info("askReview via bot.%s user=%s delay=%s res=%s", name, uid, delay, res)
+                    return True
+                except TypeError:
+                    try:
+                        res = fn(user_id=uid, delay_seconds=delay)
+                        if hasattr(res, "__await__"):
+                            res = await res
+                        log.info("askReview kwargs bot.%s user=%s", name, uid)
+                        return True
+                    except Exception:
+                        log.exception("askReview bot.%s kwargs failed", name)
+                except Exception:
+                    log.exception("askReview bot.%s failed", name)
+        # 2) Direct HTTP to official Bale Bot API
+        token = None
+        try:
+            import config as _cfg
+            token = getattr(_cfg, "BALE_TOKEN", None) or getattr(_cfg, "TOKEN", None)
+        except Exception:
+            token = None
+        if not token:
+            try:
+                import os
+                token = os.environ.get("BALE_TOKEN") or os.environ.get("BOT_TOKEN")
+            except Exception:
+                token = None
+        if not token:
+            log.warning("askReview: no bot token available")
+            return False
+        url = f"https://tapi.bale.ai/bot{token}/askReview"
+        payloads = (
+            {"userId": uid, "delaySeconds": delay},
+            {"user_id": uid, "delay_seconds": delay},
+            {"chat_id": uid, "delay_seconds": delay},
+        )
+        # prefer aiohttp if available (async), else urllib in thread
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as session:
+                for body in payloads:
+                    try:
+                        async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                            data = await resp.json(content_type=None)
+                            ok = bool(data.get("ok")) if isinstance(data, dict) else resp.status == 200
+                            log.info("askReview HTTP status=%s body=%s payload_keys=%s", resp.status, data, list(body.keys()))
+                            if ok:
+                                return True
+                    except Exception:
+                        log.exception("askReview HTTP attempt failed")
+        except Exception:
+            log.exception("askReview aiohttp path")
+            try:
+                import json
+                import urllib.request
+                for body in payloads:
+                    req = urllib.request.Request(
+                        url,
+                        data=json.dumps(body).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        raw = resp.read().decode("utf-8", errors="replace")
+                        data = json.loads(raw) if raw else {}
+                        if isinstance(data, dict) and data.get("ok"):
+                            log.info("askReview urllib ok payload=%s", list(body.keys()))
+                            return True
+                        log.warning("askReview urllib not ok: %s", raw[:300])
+            except Exception:
+                log.exception("askReview urllib failed")
+                return False
+        return False
+
     async def close_ticket(self, ticket_id: int, actor: int) -> str:
         if not await self.staff_can(actor, "tickets.handle"):
             raise GameError("مجاز نیستید")
@@ -4886,6 +4979,14 @@ class Game:
                     )
             except Exception:
                 log.exception("notify player ticket close")
+            # Official Bale review form for ticket owner
+            try:
+                uid = int(t.get("player_id") or 0)
+                if uid:
+                    ok_rev = await self.ask_bale_review(uid, delay_seconds=3)
+                    log.info("ticket close askReview ticket=%s user=%s ok=%s", ticket_id, uid, ok_rev)
+            except Exception:
+                log.exception("ticket close askReview failed ticket=%s", ticket_id)
             return "تیکت بسته شد."
         raise GameError("بستن تیکت در دیتابیس اعمال نشد.")
 
