@@ -1497,42 +1497,83 @@ class AdminSystem:
 
     # ── Duty heartbeat & restore ──────────────────────────────────────
     async def adjust_duty_seconds(self, actor: int, target: int, delta_sec: int) -> str:
-        """Owner adjusts staff total/today duty seconds (can be negative)."""
-        if not await self.check_perm(actor, "staff.manage") and not (
-            self.game and getattr(self.game, "is_primary_owner", lambda x: False)(actor)
+        """Add/subtract duty seconds for target staff on Tehran today.
+        Schema uses player_id (not staff_id) on ng_staff_daily.
+        """
+        if not (
+            await self.check_perm(int(actor), "staff.manage")
+            or await self.check_perm(int(actor), "owner.panel")
+            or (self.game and getattr(self.game, "is_owner", lambda x: False)(int(actor)))
         ):
-            raise PermissionError("مجوز ندارید")
-        # store adjustment on ng_staff_daily for today + a total column via notes not ideal —
-        # use ng_staff_daily total bump
-        day = datetime.now(TEHRAN).strftime("%Y-%m-%d")
-        row = await self.db.fetchrow(
-            "SELECT * FROM ng_staff_daily WHERE staff_id=$1 AND day=$2",
-            (int(target), day),
-        )
-        if row:
-            new_v = max(0, int(row.get("duty_seconds") or 0) + int(delta_sec))
-            await self.db.execute(
-                "UPDATE ng_staff_daily SET duty_seconds=$1 WHERE staff_id=$2 AND day=$3",
-                (new_v, int(target), day),
+            raise PermissionError("مجوز تنظیم تایم ندارید.")
+        target = int(target)
+        delta_sec = int(delta_sec)
+        day = now_tehran().strftime("%Y-%m-%d")
+        new_v = None
+        # Primary schema: player_id
+        try:
+            row = await self.db.fetchrow(
+                "SELECT * FROM ng_staff_daily WHERE player_id=$1 AND day=$2",
+                (target, day),
             )
-        else:
-            new_v = max(0, int(delta_sec))
-            nid = await self._next_id("ng_staff_daily")
+            if row:
+                new_v = max(0, int(row.get("duty_seconds") or 0) + delta_sec)
+                await self.db.execute(
+                    "UPDATE ng_staff_daily SET duty_seconds=$1 WHERE player_id=$2 AND day=$3",
+                    (new_v, target, day),
+                )
+            else:
+                new_v = max(0, delta_sec)
+                try:
+                    await self.db.execute(
+                        """
+                        INSERT INTO ng_staff_daily (player_id, day, duty_seconds, tickets, rules, statements, warnings)
+                        VALUES ($1,$2,$3,0,0,0,0)
+                        """,
+                        (target, day, new_v),
+                    )
+                except Exception:
+                    await self.db.execute(
+                        "INSERT INTO ng_staff_daily (player_id, day, duty_seconds) VALUES ($1,$2,$3)",
+                        (target, day, new_v),
+                    )
+        except Exception as e:
+            # Legacy fallback: staff_id column (if some DBs still have it)
+            log.exception("adjust_duty player_id path")
             try:
-                await self.db.execute(
-                    """
-                    INSERT INTO ng_staff_daily (id, staff_id, day, duty_seconds, tickets, rules, statements, warnings)
-                    VALUES ($1,$2,$3,$4,0,0,0,0)
-                    """,
-                    (nid, int(target), day, new_v),
+                row = await self.db.fetchrow(
+                    "SELECT * FROM ng_staff_daily WHERE staff_id=$1 AND day=$2",
+                    (target, day),
                 )
+                if row:
+                    new_v = max(0, int(row.get("duty_seconds") or 0) + delta_sec)
+                    await self.db.execute(
+                        "UPDATE ng_staff_daily SET duty_seconds=$1 WHERE staff_id=$2 AND day=$3",
+                        (new_v, target, day),
+                    )
+                else:
+                    new_v = max(0, delta_sec)
+                    await self.db.execute(
+                        "INSERT INTO ng_staff_daily (staff_id, day, duty_seconds) VALUES ($1,$2,$3)",
+                        (target, day, new_v),
+                    )
             except Exception:
-                await self.db.execute(
-                    "INSERT INTO ng_staff_daily (staff_id, day, duty_seconds) VALUES ($1,$2,$3)",
-                    (int(target), day, new_v),
-                )
-        await self.log_action(actor, "duty_adjust", target, f"delta={delta_sec}")
-        return f"✅ تایم امروز برای {target}: {format_duty_duration(new_v)} (تغییر {delta_sec} ثانیه)"
+                log.exception("adjust_duty staff_id fallback")
+                raise ValueError(
+                    "جدول تایم استاف با ستون player_id سازگار نیست. "
+                    f"خطای اصلی: {e}"
+                ) from e
+        if new_v is None:
+            raise ValueError("ثبت تایم ناموفق بود.")
+        try:
+            await self.log_action(int(actor), "duty_adjust", target, f"delta={delta_sec}")
+        except Exception:
+            pass
+        return (
+            f"✅ تایم امروز برای {target}: {format_duty_duration(new_v)} "
+            f"(تغییر {delta_sec // 60} دقیقه / {delta_sec} ثانیه)"
+        )
+
 
     async def duty_heartbeat(self) -> int:
         """Refresh active duty durations into daily stats without double-counting.
@@ -1688,7 +1729,7 @@ class AdminSystem:
                        COALESCE(SUM(COALESCE(train_sent,0)),0) AS train_sent,
                        COALESCE(SUM(COALESCE(train_accepted,0)),0) AS train_accepted,
                        COALESCE(SUM(duty_seconds),0) AS duty_seconds
-                FROM ng_staff_daily WHERE staff_id=$1 OR player_id=$1
+                FROM ng_staff_daily WHERE player_id=$1
                 """,
                 (pid,),
             )
