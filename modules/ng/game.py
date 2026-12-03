@@ -1353,16 +1353,32 @@ class Game:
     async def cart_view(self, pid: int, country_code: str) -> tuple[str, float, list]:
         c = await self.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (country_code,))
         mult = await self.effective_shop_multiplier(pid, c or {})
-        rows = await self.db.fetch("SELECT * FROM ng_cart WHERE player_id=$1", (pid,))
+        rows = await self.db.fetch("SELECT * FROM ng_cart WHERE player_id=$1", (int(pid),))
         total = 0.0
         items = []
         lines = ["🛒 سبد خرید", ""]
+        try:
+            bal = float((c or {}).get("treasury") or 0)
+            cash = float(await self.get_player_cash(int(pid)) or 0)
+            bal = max(bal, cash)
+            lines.append(f"💰 موجودی قابل‌خرید: {int(bal):,}")
+            lines.append("")
+        except Exception:
+            pass
         for r in rows:
-            meta = self._cat[r["item_code"]]
-            price = float(meta["unit_price"]) * mult
-            lt = price * float(r["quantity"])
+            meta = (self._cat or {}).get(r["item_code"]) or {}
+            if not meta:
+                continue
+            q = float(r.get("quantity") or 0)
+            if q <= 0:
+                continue
+            q = float(int(q))
+            price = float(meta.get("unit_price") or 0) * float(mult or 1.0)
+            lt = price * q
             total += lt
-            items.append({**r, **meta, "line_total": lt, "unit_price_eff": price})
+            row = dict(r)
+            row["quantity"] = q
+            items.append({**row, **meta, "line_total": lt, "unit_price_eff": price})
             lines.append(f"• {meta['name_fa']} × {int(float(r['quantity']))} = {int(lt):,}")
         if not rows:
             lines.append("سبد خالی است.")
@@ -1379,6 +1395,17 @@ class Game:
 
     async def checkout(self, pid: int, country_code: str) -> str:
         await self.assert_can_shop(pid)
+        pid = int(pid)
+        # resolve country from ownership if code missing/stale
+        try:
+            owned = await self.player_country(pid)
+            if owned:
+                country_code = owned
+        except Exception:
+            pass
+        country_code = (country_code or "").strip().upper()
+        if not country_code:
+            raise GameError("کشور فعالی ندارید.")
         checkout_key = None
         try:
             from modules.ng.purchase_service import begin_checkout, finalize_checkout_dedup
@@ -1387,9 +1414,44 @@ class Game:
             raise GameError(str(e)) from e
         except Exception:
             log.exception("checkout begin")
+        # Heal cash/treasury desync before pricing (cash is persistent wallet)
+        try:
+            cash = float(await self.get_player_cash(pid) or 0)
+            crow = await self.db.fetchrow(
+                "SELECT treasury FROM ng_countries WHERE country_code=$1 AND owner_player_id=$2",
+                (country_code, pid),
+            )
+            if crow is not None:
+                treas = float(crow.get("treasury") or 0)
+                if cash > treas + 0.5:
+                    await self.db.execute(
+                        "UPDATE ng_countries SET treasury=$1 WHERE country_code=$2 AND owner_player_id=$3",
+                        (cash, country_code, pid),
+                    )
+                elif treas > cash + 0.5:
+                    await self.set_player_cash(pid, treas)
+        except Exception:
+            log.exception("checkout cash/treasury sync pid=%s code=%s", pid, country_code)
         _, total, items = await self.cart_view(pid, country_code)
         if not items:
             raise GameError("سبد خالی است.")
+        # safety: recompute total from catalog (ignore bad cart floats)
+        try:
+            c0 = await self.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (country_code,))
+            mult = await self.effective_shop_multiplier(pid, c0 or {})
+            total2 = 0.0
+            for it in items:
+                meta = self._cat.get(it.get("item_code")) or it
+                q = float(it.get("quantity") or 0)
+                if q <= 0:
+                    continue
+                q = float(int(q))  # whole units only
+                unit = float(meta.get("unit_price") or it.get("unit_price") or 0)
+                total2 += unit * mult * q
+            if total2 > 0:
+                total = float(total2)
+        except Exception:
+            log.exception("checkout recompute total")
         now = datetime.now(timezone.utc).isoformat()
         async with self.db.transaction() as tx:
             c = await tx.fetchrow(
@@ -1398,8 +1460,25 @@ class Game:
             )
             if not c:
                 raise GameError("مالکیت کشور معتبر نیست.")
-            if float(c["treasury"]) < total:
-                raise GameError("موجودی خزانه برای این خرید کافی نیست.")
+            bal = float(c.get("treasury") or 0)
+            # one more read of player cash inside decision
+            try:
+                cash = float(await self.get_player_cash(pid) or 0)
+                if cash > bal:
+                    bal = cash
+                    await tx.execute(
+                        "UPDATE ng_countries SET treasury=$1 WHERE country_code=$2",
+                        (bal, country_code),
+                    )
+            except Exception:
+                pass
+            if bal + 1e-6 < float(total):
+                raise GameError(
+                    "موجودی خزانه برای این خرید کافی نیست.\n"
+                    f"💰 موجودی: {int(bal):,}\n"
+                    f"🛒 مبلغ سبد: {int(float(total)):,}\n"
+                    f"📦 اقلام: {len(items)}"
+                )
             # nuclear gate
             meta_w = await tx.fetchrow("SELECT nuclear_enabled FROM world_meta WHERE id=1")
             nuke_on = int((meta_w or {}).get("nuclear_enabled") or 0) == 1
