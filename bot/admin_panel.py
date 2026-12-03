@@ -411,17 +411,16 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             msg = await game.close_ticket(tid, pid)
         except Exception as e:
             msg = f"❌ {e}"
+            # still try review if ticket is already closed
+            try:
+                trow = await game.get_ticket(tid)
+                if trow and str(trow.get("status")) == "closed" and trow.get("player_id"):
+                    await game.notify_ticket_closed_and_review(tid, int(trow["player_id"]))
+            except Exception:
+                log.exception("fallback notify+review")
         await adm.log_action(pid, "ticket_close", tid, "")
         await adm.publish_log("admin", f"ادمین {pid} تیکت #{tid} را بست.")
-        try:
-            trow = await game.get_ticket(tid)
-            if trow and hasattr(bot, "send_message"):
-                await bot.send_message(
-                    int(trow["player_id"]),
-                    f"🔒 تیکت #{tid} توسط پشتیبانی بسته شد.\nبرای مشاهده کامل‌تر برو به بخش تیکت و «تیکت‌های من».\nبرای رفتن به منو اصلی حتما /start بزنید",
-                )
-        except Exception:
-            log.exception("notify ticket close")
+        # close_ticket already sent the user notice + official askReview
         await out(msg if isinstance(msg, str) else f"✅ تیکت #{tid} بسته شد.", _ik([[("↩️", "ad:tickets")]]))
         return True
 

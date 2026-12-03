@@ -6345,6 +6345,30 @@ def register_handlers(bot, app_ctx: dict):
                     await out("❌ شناسه تیکت نامعتبر.", force_new=True)
                     return
                 try:
+                    # close_ticket sends user notice + official Bale askReview
+                    result = await game.close_ticket(tid, pid)
+                    try:
+                        if hasattr(cq, "answer"):
+                            await cq.answer(text="تیکت بسته شد", show_alert=True)
+                    except Exception:
+                        pass
+                    await out(
+                        f"✅ {result}\nتیکت #{tid} بسته شد.",
+                        ik(ticket_owner_menu_kb()),
+                        force_new=True,
+                    )
+                except GameError as e:
+                    await out(f"❌ {e}", ik(ticket_owner_menu_kb()), force_new=True)
+                except Exception:
+                    log.exception("otix close failed data=%s", data)
+                    await out("❌ بستن تیکت ناموفق بود. دوباره تلاش کنید.", ik(ticket_owner_menu_kb()), force_new=True)
+                return
+                try:
+                    tid = int(str(data).split(":")[-1])
+                except Exception:
+                    await out("❌ شناسه تیکت نامعتبر.", force_new=True)
+                    return
+                try:
                     result = await game.close_ticket(tid, pid)
                     try:
                         if hasattr(cq, "answer"):

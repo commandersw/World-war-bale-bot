@@ -4855,98 +4855,157 @@ class Game:
             )
         return "✅ پیام ثبت شد."
 
-    async def ask_bale_review(self, user_id: int, delay_seconds: int = 3) -> bool:
-        """Official Bale askReview form for a user (not a custom rating UI).
+    async def ask_bale_review(self, user_id: int, delay_seconds: int = 0) -> bool:
+        """Official Bale askReview form. Call right after ticket-close notice to user.
 
-        API: POST https://tapi.bale.ai/bot<token>/askReview
-        Body: {"userId": <int>, "delaySeconds": <int>}
-        Also accepts snake_case variants used by some wrappers.
+        Official API (Bale Bot):
+          POST https://tapi.bale.ai/bot<token>/askReview
+          JSON: {"userId": <int>, "delaySeconds": <int>}
         """
         uid = int(user_id)
-        delay = max(0, min(int(delay_seconds), 60))
+        delay = max(0, min(int(delay_seconds or 0), 60))
         bot = getattr(self, "_bot_ref", None) or getattr(self, "bot", None)
-        # 1) SDK methods if present
+
+        # 1) SDK helpers on Bot instance
         if bot is not None:
-            for name in ("ask_review", "askReview", "ask_Review"):
+            candidates = []
+            for name in ("ask_review", "askReview"):
                 fn = getattr(bot, name, None)
-                if not callable(fn):
-                    continue
+                if callable(fn):
+                    candidates.append((name, fn))
+            # some wrappers expose low-level request
+            for name in ("_post", "request", "api_request", "send_request"):
+                fn = getattr(bot, name, None)
+                if callable(fn):
+                    candidates.append((name, fn))
+            for name, fn in candidates:
                 try:
-                    res = fn(uid, delay)
+                    if name in ("ask_review", "askReview"):
+                        try:
+                            res = fn(uid, delay)
+                        except TypeError:
+                            try:
+                                res = fn(user_id=uid, delay_seconds=delay)
+                            except TypeError:
+                                res = fn(userId=uid, delaySeconds=delay)
+                    else:
+                        # generic post
+                        try:
+                            res = fn("askReview", {"userId": uid, "delaySeconds": delay})
+                        except TypeError:
+                            res = fn("askReview", userId=uid, delaySeconds=delay)
                     if hasattr(res, "__await__"):
                         res = await res
-                    log.info("askReview via bot.%s user=%s delay=%s res=%s", name, uid, delay, res)
+                    # treat false/None carefully
+                    if res is False:
+                        continue
+                    log.info("askReview SDK ok method=%s user=%s res=%s", name, uid, res)
                     return True
-                except TypeError:
-                    try:
-                        res = fn(user_id=uid, delay_seconds=delay)
-                        if hasattr(res, "__await__"):
-                            res = await res
-                        log.info("askReview kwargs bot.%s user=%s", name, uid)
-                        return True
-                    except Exception:
-                        log.exception("askReview bot.%s kwargs failed", name)
                 except Exception:
-                    log.exception("askReview bot.%s failed", name)
-        # 2) Direct HTTP to official Bale Bot API
+                    log.exception("askReview SDK method=%s failed", name)
+
+        # 2) Resolve token
         token = None
-        try:
-            import config as _cfg
-            token = getattr(_cfg, "BALE_TOKEN", None) or getattr(_cfg, "TOKEN", None)
-        except Exception:
-            token = None
-        if not token:
+        for src in (
+            lambda: __import__("config", fromlist=["BALE_TOKEN"]).BALE_TOKEN,
+            lambda: __import__("os").environ.get("BALE_TOKEN"),
+            lambda: __import__("os").environ.get("BOT_TOKEN"),
+            lambda: getattr(bot, "token", None) if bot else None,
+            lambda: getattr(bot, "_token", None) if bot else None,
+        ):
             try:
-                import os
-                token = os.environ.get("BALE_TOKEN") or os.environ.get("BOT_TOKEN")
+                token = src()
             except Exception:
                 token = None
+            if token:
+                break
         if not token:
-            log.warning("askReview: no bot token available")
+            log.error("askReview: BALE_TOKEN missing")
             return False
-        url = f"https://tapi.bale.ai/bot{token}/askReview"
-        payloads = (
+
+        import json
+        import urllib.request
+        import urllib.error
+
+        urls = [
+            f"https://tapi.bale.ai/bot{token}/askReview",
+            f"https://tapi.bale.ai/bot{token}/askReview/",
+        ]
+        bodies = [
             {"userId": uid, "delaySeconds": delay},
             {"user_id": uid, "delay_seconds": delay},
-            {"chat_id": uid, "delay_seconds": delay},
-        )
-        # prefer aiohttp if available (async), else urllib in thread
-        try:
-            import aiohttp
-            async with aiohttp.ClientSession() as session:
-                for body in payloads:
+            {"userId": uid, "delay_seconds": delay},
+            {"chat_id": uid, "delaySeconds": delay},
+        ]
+
+        def _http_post(url: str, body: dict):
+            data = json.dumps(body).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=data,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                try:
+                    return resp.status, json.loads(raw) if raw else {}
+                except Exception:
+                    return resp.status, {"raw": raw}
+
+        last_err = None
+        for url in urls:
+            for body in bodies:
+                try:
+                    # run blocking HTTP off the event loop if possible
                     try:
-                        async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                            data = await resp.json(content_type=None)
-                            ok = bool(data.get("ok")) if isinstance(data, dict) else resp.status == 200
-                            log.info("askReview HTTP status=%s body=%s payload_keys=%s", resp.status, data, list(body.keys()))
-                            if ok:
-                                return True
+                        import asyncio
+                        loop = asyncio.get_event_loop()
+                        status, data = await loop.run_in_executor(None, lambda u=url, b=body: _http_post(u, b))
                     except Exception:
-                        log.exception("askReview HTTP attempt failed")
-        except Exception:
-            log.exception("askReview aiohttp path")
-            try:
-                import json
-                import urllib.request
-                for body in payloads:
-                    req = urllib.request.Request(
-                        url,
-                        data=json.dumps(body).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
-                        method="POST",
+                        status, data = _http_post(url, body)
+                    ok = isinstance(data, dict) and (data.get("ok") is True or data.get("result") is True)
+                    log.info(
+                        "askReview HTTP status=%s ok=%s payload=%s data=%s",
+                        status, ok, body, str(data)[:300],
                     )
-                    with urllib.request.urlopen(req, timeout=15) as resp:
-                        raw = resp.read().decode("utf-8", errors="replace")
-                        data = json.loads(raw) if raw else {}
-                        if isinstance(data, dict) and data.get("ok"):
-                            log.info("askReview urllib ok payload=%s", list(body.keys()))
-                            return True
-                        log.warning("askReview urllib not ok: %s", raw[:300])
-            except Exception:
-                log.exception("askReview urllib failed")
-                return False
+                    if ok or (status == 200 and data.get("ok") is not False):
+                        # some endpoints return {"ok":true,"result":true}
+                        if data.get("ok") is False:
+                            continue
+                        return True
+                    last_err = data
+                except urllib.error.HTTPError as e:
+                    err_body = e.read().decode("utf-8", errors="replace") if hasattr(e, "read") else str(e)
+                    log.warning("askReview HTTPError %s body=%s payload=%s", e.code, err_body[:300], body)
+                    last_err = err_body
+                except Exception as e:
+                    log.exception("askReview HTTP failed payload=%s", body)
+                    last_err = str(e)
+        log.error("askReview all attempts failed user=%s last=%s", uid, last_err)
         return False
+
+    async def notify_ticket_closed_and_review(self, ticket_id: int, player_id: int) -> None:
+        """Send the standard close notice, then official Bale review form."""
+        uid = int(player_id)
+        tid = int(ticket_id)
+        text = (
+            f"🔒 تیکت #{tid} توسط پشتیبانی بسته شد.\n"
+            f"برای مشاهده کامل‌تر برو به بخش تیکت و «تیکت‌های من».\n"
+            f"برای رفتن به منو اصلی حتما /start بزنید"
+        )
+        bot = getattr(self, "_bot_ref", None) or getattr(self, "bot", None)
+        if bot and hasattr(bot, "send_message"):
+            try:
+                await bot.send_message(uid, text)
+            except Exception:
+                log.exception("ticket close notify user=%s ticket=%s", uid, tid)
+        # Immediately after the notice — official review form
+        try:
+            ok = await self.ask_bale_review(uid, delay_seconds=0)
+            log.info("ticket close askReview ticket=%s user=%s ok=%s", tid, uid, ok)
+        except Exception:
+            log.exception("ticket close askReview ticket=%s user=%s", tid, uid)
 
     async def close_ticket(self, ticket_id: int, actor: int) -> str:
         if not await self.staff_can(actor, "tickets.handle"):
@@ -4966,27 +5025,11 @@ class Game:
         t2 = await self.get_ticket(ticket_id)
         if t2 and (t2.get("status") or "") == "closed":
             try:
-                bot = getattr(self, "_bot_ref", None)
-                uid = int(t.get("player_id") or 0)
-                if bot and hasattr(bot, "send_message") and uid:
-                    await bot.send_message(
-                        uid,
-                        (
-                            f"🔒 تیکت #{int(ticket_id)} توسط پشتیبانی بسته شد.\n"
-                            f"برای مشاهده کامل‌تر برو به بخش تیکت و «تیکت‌های من».\n"
-                            f"برای رفتن به منو اصلی حتما /start بزنید"
-                        ),
-                    )
-            except Exception:
-                log.exception("notify player ticket close")
-            # Official Bale review form for ticket owner
-            try:
                 uid = int(t.get("player_id") or 0)
                 if uid:
-                    ok_rev = await self.ask_bale_review(uid, delay_seconds=3)
-                    log.info("ticket close askReview ticket=%s user=%s ok=%s", ticket_id, uid, ok_rev)
+                    await self.notify_ticket_closed_and_review(int(ticket_id), uid)
             except Exception:
-                log.exception("ticket close askReview failed ticket=%s", ticket_id)
+                log.exception("ticket close notify+review ticket=%s", ticket_id)
             return "تیکت بسته شد."
         raise GameError("بستن تیکت در دیتابیس اعمال نشد.")
 
