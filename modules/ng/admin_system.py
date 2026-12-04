@@ -1755,6 +1755,8 @@ class AdminSystem:
             return [x for x in RANK_ORDER if x != "creator"]
         return list(ASSIGNABLE_RANKS.get(ar, []) or [])
 
+    async def staff_lifetime_stats(self, pid: int) -> dict:
+        """Aggregate staff action stats for owner profile."""
         pid = int(pid)
         out = {"tickets": 0, "rules": 0, "statements": 0, "train_sent": 0, "train_accepted": 0, "duty_seconds": 0}
         try:
