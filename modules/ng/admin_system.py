@@ -116,17 +116,17 @@ JAIL_MAX_HOURS = {
     "creator": None,
 }
 
-# Who can assign which ranks
-ASSIGNABLE_RANKS = {
-    "helper_manager": ["helper"],
-    "moderator": ["helper", "helper_manager"],
-    "admin": ["helper", "helper_manager", "moderator"],
-    "admin_manager": ["helper", "helper_manager", "moderator", "admin"],
-    "co_leader": ["helper", "helper_manager", "moderator", "admin", "admin_manager"],
-    "manager": ["helper", "helper_manager", "moderator", "admin", "admin_manager"],
-    "director": ["helper", "helper_manager", "moderator", "admin", "admin_manager"],
-    "creator": list(RANK_ORDER),
-}
+# Who can assign which ranks (any rank strictly below actor)
+def _build_assignable_ranks() -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for i, r in enumerate(RANK_ORDER):
+        out[r] = list(RANK_ORDER[:i])  # all lower ranks
+    # creator can assign every staff rank including peer specials listed
+    out["creator"] = [x for x in RANK_ORDER if x != "creator"]
+    return out
+
+
+ASSIGNABLE_RANKS = _build_assignable_ranks()
 
 
 STAFF_MONEY = 10_000_000_000.0
@@ -187,18 +187,16 @@ def rank_label(rank: str) -> str:
 
 
 def can_assign_rank(actor_rank: str | None, target_new_rank: str) -> bool:
-    """Who may grant which ranks."""
-    ar = (actor_rank or "").lower()
-    nr = (target_new_rank or "").lower()
-    if ar == "creator" or ar in ("co_leader", "manager", "director"):
-        return nr in RANK_FA and nr != "creator"
-    if ar == "admin_manager":
-        return nr in ("helper", "helper_manager", "moderator", "admin")
-    if ar == "admin":
-        return nr in ("helper", "helper_manager", "moderator")
-    if ar == "moderator":
-        return nr in ("helper", "helper_manager")
-    return False
+    """Any staff may grant ranks strictly below their own rank."""
+    ar = (actor_rank or "").lower().strip()
+    nr = (target_new_rank or "").lower().strip()
+    if not ar or not nr or nr not in RANK_FA:
+        return False
+    if ar == "creator":
+        return nr != "creator"
+    allowed = ASSIGNABLE_RANKS.get(ar) or []
+    return nr in allowed
+
 
 
 def has_perm(rank: str | None, perm: str) -> bool:
@@ -1751,12 +1749,12 @@ class AdminSystem:
         return JAIL_MAX_HOURS.get((rank or "").lower())
 
     def assignable_ranks_for(self, rank: str) -> list[str]:
-        if (rank or "").lower() == "creator":
-            return list(RANK_ORDER)
-        return list(ASSIGNABLE_RANKS.get((rank or "").lower(), []))
+        """Ranks this staff member may add or remove (all strictly below)."""
+        ar = (rank or "").lower().strip()
+        if ar == "creator":
+            return [x for x in RANK_ORDER if x != "creator"]
+        return list(ASSIGNABLE_RANKS.get(ar, []) or [])
 
-    async def staff_lifetime_stats(self, pid: int) -> dict:
-        """Aggregate staff action stats for owner profile."""
         pid = int(pid)
         out = {"tickets": 0, "rules": 0, "statements": 0, "train_sent": 0, "train_accepted": 0, "duty_seconds": 0}
         try:
