@@ -70,66 +70,117 @@ class AllianceGroupPool:
 
     @staticmethod
     def is_reserve_title(title: str | None) -> bool:
-        """Groups named 'c.' (or c / C.) are reserved alliance pool groups."""
+        """Detect reserved alliance pool groups by title.
+
+        Accepts:
+        - c / c. / C.
+        - names containing رزرو / روزرو (common typo)
+        - گروه رزرو اتحاد، رزرو خالی، ...
+        """
         t = (title or "").strip()
         if not t:
             return False
-        low = t.lower().replace(" ", "")
-        return low in ("c.", "c", "c٫", "с.") or low.startswith("c.")
+        t_norm = (
+            t.replace("\u200c", " ")
+            .replace("\u200f", "")
+            .replace("\u200e", "")
+        )
+        compact = (
+            t_norm.lower()
+            .replace(" ", "")
+            .replace("_", "")
+            .replace("-", "")
+        )
+        # latin short codes
+        if compact in ("c.", "c", "c٫", "с.", "с", "reserve", "reserved"):
+            return True
+        if compact.startswith("c.") or (compact.startswith("c") and len(compact) <= 4):
+            return True
+        # Persian reserve markers
+        if "رزرو" in t_norm or "روزرو" in t_norm:
+            return True
+        if "reserve" in compact:
+            return True
+        keys = (
+            "گروهرزرواتحاد",
+            "گروهروزرواتحاد",
+            "رزروخالی",
+            "روزروخالی",
+            "گروهرزرو",
+            "گروهروزرو",
+        )
+        if any(k in compact for k in keys):
+            return True
+        return False
 
     async def resolve_chat_ref(self, bot, ref: str) -> tuple[str, str | None, str | None]:
-        """Resolve @username or numeric id → (chat_id, title, username)."""
-        raw = (ref or "").strip()
+        """Resolve @username, numeric id, or ble.ir link → (chat_id, title, username)."""
+        import re
+        raw = (ref or "").strip().replace("\u200c", "")
         if not raw:
             raise AllianceGroupError("شناسه یا @یوزرنیم گروه خالی است")
         # optional "ref|name"
         if "|" in raw:
             raw = raw.split("|", 1)[0].strip()
+        # ble.ir / bale links → username or invite token
+        m = re.search(r"(?:ble\.ir|bale\.ai)/(?:join/)?([A-Za-z0-9_@.+-]+)", raw)
+        if m:
+            raw = m.group(1).strip()
+            if not raw.startswith("@") and not raw.lstrip("-").isdigit() and not raw.lower().startswith("join"):
+                # public username path
+                if not raw.startswith("@"):
+                    raw = "@" + raw.lstrip("@")
         username = None
+        lookups: list = []
         if raw.startswith("@"):
             username = raw[1:].strip()
-            lookup = raw
+            if username:
+                lookups = ["@" + username, username]
         elif raw.lstrip("-").isdigit():
-            lookup = int(raw)
+            lookups = [int(raw), str(raw)]
         else:
-            # treat as username without @
-            username = raw
-            lookup = "@" + raw if not raw.startswith("@") else raw
+            username = raw.strip().lstrip("@")
+            if username:
+                lookups = ["@" + username, username]
 
         chat = None
         last = None
-        if bot is not None:
-            for name in ("get_chat", "getChat"):
-                fn = getattr(bot, name, None)
-                if not callable(fn):
-                    continue
-                try:
-                    r = fn(lookup)
-                    if hasattr(r, "__await__"):
-                        r = await r
-                    chat = r
-                    break
-                except Exception as e:
-                    last = e
-                    # retry without @
-                    if username:
-                        try:
-                            r = fn(username)
-                            if hasattr(r, "__await__"):
-                                r = await r
+        if bot is not None and lookups:
+            for lookup in lookups:
+                for name in ("get_chat", "getChat"):
+                    fn = getattr(bot, name, None)
+                    if not callable(fn):
+                        continue
+                    try:
+                        r = fn(lookup)
+                        if hasattr(r, "__await__"):
+                            r = await r
+                        if r is not None:
                             chat = r
                             break
-                        except Exception as e2:
-                            last = e2
+                    except Exception as e:
+                        last = e
+                        continue
+                if chat is not None:
+                    break
         if chat is None:
-            # numeric fallback without API
+            # numeric fallback without API (group ids are negative)
             if str(raw).lstrip("-").isdigit():
-                return str(raw), None, username
+                return str(int(raw)), None, username
             raise AllianceGroupError(
-                "گروه با این @ پیدا نشد. مطمئن شوید ربات عضو گروه است و @ عمومی دارد."
-                + (f" ({last})" if last else "")
+                "گروه پیدا نشد. یکی از این‌ها را بفرستید:\n"
+                "• آیدی عددی گروه (مثل -100123...)\n"
+                "• @یوزرنیم عمومی گروه\n"
+                "و مطمئن شوید ربات عضو گروه است."
+                + (f"\n({last})" if last else "")
             )
 
+        if isinstance(chat, dict):
+            cid = chat.get("id") or chat.get("chat_id") or chat.get("peer_id")
+            title = chat.get("title") or chat.get("name")
+            un = chat.get("username") or username
+            if cid is not None:
+                return str(cid), title, un
         cid = (
             getattr(chat, "id", None)
             or getattr(chat, "chat_id", None)
