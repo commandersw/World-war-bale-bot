@@ -1160,6 +1160,35 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         await out("مبلغ مالیات همگانی را به عدد بفرستید:" + cap, _ik([cancel_row()]))
         return True
 
+    if data == "ad:massmoney":
+        if not await adm.check_perm(pid, "mass.money"):
+            await out("❌ مجوز ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_mass_money_amt")
+        await out(
+            "💵 پول همگانی\n"
+            "مبلغی که باید به خزانهٔ همه کشورهای زنده‌ی دارای مالک اضافه شود را به عدد بفرستید.\n"
+            "مثال: 50000000",
+            _ik([cancel_row()]),
+        )
+        return True
+
+    if data == "ad:masshp":
+        if not await adm.check_perm(pid, "mass.hp"):
+            await out("❌ مجوز ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_mass_hp_amt")
+        await out(
+            "❤️ اچ‌پی همگانی\n"
+            "مقدار اچ‌پی که به همه کشورهای زنده اضافه می‌شود را بفرستید.\n"
+            "از سقف max_hp کشور بیشتر نمی‌شود.\n"
+            "مثال: 200",
+            _ik([cancel_row()]),
+        )
+        return True
+
     if data == "ad:shopwar":
         if not await adm.check_perm(pid, "shop.war_policy"):
             await out("❌ مجوز ندارید.")
