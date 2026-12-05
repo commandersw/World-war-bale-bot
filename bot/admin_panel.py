@@ -135,8 +135,9 @@ async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> b
 
 
 async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=None) -> bool:
-    if not data.startswith("ad:"):
+    if not data or not str(data).startswith("ad:"):
         return False
+    data = str(data).strip()
     adm = await _ensure_admin_sys(game)
     if not adm:
         await out("❌ سیستم ادمین آماده نیست.")
@@ -1147,7 +1148,7 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         await out(msg, _ik([[("↩️", "ad:home")]]))
         return True
 
-    if data == "ad:masstax":
+    if data in ("ad:masstax", "ad:tax", "ad:tax_all") or data.startswith("ad:masstax"):
         if not await adm.check_perm(pid, "mass.tax"):
             await out("❌ مجوز ندارید.")
             return True
@@ -1157,10 +1158,26 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         rk = (await adm.get_rank(pid) or "").lower()
         if rk == "admin":
             cap = "\nسقف شما: ۱ میلیارد"
-        await out("مبلغ مالیات همگانی را به عدد بفرستید:" + cap, _ik([cancel_row()]))
+        await out(
+            "💸 مالیات همگانی\nمبلغ مالیات (از خزانه هر کشور زنده‌ی دارای مالک) را به عدد بفرستید:" + cap,
+            _ik([cancel_row()]),
+        )
         return True
 
-    if data == "ad:massmoney":
+    if data.startswith("ad:taxone:"):
+        if not await adm.check_perm(pid, "players.tax"):
+            await out("❌ مجوز ندارید.")
+            return True
+        tid = int(data.split(":")[-1])
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_tax_one_amt", target=tid)
+        await out(
+            f"💸 مالیات از بازیکن `{tid}`\nمبلغ را به عدد بفرستید:",
+            _ik([cancel_row(), [("↩️", f"ad:player:{tid}")]]),
+        )
+        return True
+
+    if data == "ad:massmoney" or data.startswith("ad:massmoney"):
         if not await adm.check_perm(pid, "mass.money"):
             await out("❌ مجوز ندارید.")
             return True
@@ -1174,7 +1191,7 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         )
         return True
 
-    if data == "ad:masshp":
+    if data == "ad:masshp" or data.startswith("ad:masshp"):
         if not await adm.check_perm(pid, "mass.hp"):
             await out("❌ مجوز ندارید.")
             return True
@@ -1339,7 +1356,31 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         await out(str(msg)[:3500], _ik([[("↩️", "ad:home")]]))
         return True
 
-    await out("دکمه نامعتبر یا هنوز پیاده‌سازی نشده.", _ik([[("↩️ پنل", "ad:home")]]))
+    # Last-chance aliases for mass economy buttons
+    low = data.lower().replace(" ", "")
+    if "masstax" in low or low in ("ad:tax", "ad:taxes"):
+        if await adm.check_perm(pid, "mass.tax"):
+            from bot.ng_ui import _set_pending, cancel_row
+            await _set_pending(game, pid, "ad_mass_tax_amt")
+            await out("💸 مبلغ مالیات همگانی را بفرستید:", _ik([cancel_row()]))
+            return True
+    if "massmoney" in low:
+        if await adm.check_perm(pid, "mass.money"):
+            from bot.ng_ui import _set_pending, cancel_row
+            await _set_pending(game, pid, "ad_mass_money_amt")
+            await out("💵 مبلغ پول همگانی را بفرستید:", _ik([cancel_row()]))
+            return True
+    if "masshp" in low:
+        if await adm.check_perm(pid, "mass.hp"):
+            from bot.ng_ui import _set_pending, cancel_row
+            await _set_pending(game, pid, "ad_mass_hp_amt")
+            await out("❤️ مقدار اچ‌پی همگانی را بفرستید:", _ik([cancel_row()]))
+            return True
+    log.warning("admin unknown callback pid=%s data=%r", pid, data)
+    await out(
+        f"دکمه نامعتبر یا هنوز پیاده‌سازی نشده.\nکد: `{data}`",
+        _ik([[("↩️ پنل", "ad:home")]]),
+    )
     return True
 
 
@@ -2015,7 +2056,16 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
             await reply(message, "❌ مجوز ندارید.")
             return True
         try:
-            if hasattr(game, "admin_global_tax"):
+            if hasattr(game, "global_tax"):
+                res = await game.global_tax(pid, amt)
+                if isinstance(res, dict):
+                    msg = (
+                        res.get("notice")
+                        or f"✅ مالیات همگانی: {res.get('taxed', 0)} کشور / جمع {int(res.get('collected') or 0):,}"
+                    )
+                else:
+                    msg = str(res)
+            elif hasattr(game, "admin_global_tax"):
                 res = await game.admin_global_tax(pid, amt)
                 msg = res.get("notice") if isinstance(res, dict) else str(res)
             else:
