@@ -6361,7 +6361,9 @@ class Game:
     async def set_user_pending(self, pid: int, kind: str, data: dict | None = None) -> None:
         pid = int(pid)
         now = datetime.now(timezone.utc).isoformat()
-        payload = json.dumps(data or {}, ensure_ascii=False)
+        payload_obj = dict(data or {})
+        payload_obj["kind"] = kind
+        payload = json.dumps(payload_obj, ensure_ascii=False)
         try:
             row = await self.db.fetchrow(
                 "SELECT player_id FROM ng_user_pending WHERE player_id=$1", (pid,)
@@ -6409,18 +6411,22 @@ class Game:
                 data = json.loads(row.get("data_json") or "{}")
             except Exception:
                 data = {}
-            out = {"kind": row.get("kind"), **(data if isinstance(data, dict) else {})}
-            # expire after 30 minutes
+            data = data if isinstance(data, dict) else {}
+            # Column kind wins (never let data_json overwrite with null/empty)
+            out = {**data, "kind": (row.get("kind") or data.get("kind") or "")}
+            # expire: 2h for admin steps, 30m otherwise
             try:
                 ts = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
                 if ts.tzinfo is None:
                     ts = ts.replace(tzinfo=timezone.utc)
-                if (datetime.now(timezone.utc) - ts).total_seconds() > 1800:
+                kind_s = str(out.get("kind") or "")
+                ttl = 7200 if kind_s.startswith("ad_") else 1800
+                if (datetime.now(timezone.utc) - ts).total_seconds() > ttl:
                     await self.clear_user_pending(pid)
                     return None
             except Exception:
                 pass
-            return out
+            return out if out.get("kind") else None
         except Exception:
             log.exception("get_user_pending")
             return None

@@ -79,10 +79,10 @@ _pending: dict[int, dict] = {}
 
 async def _set_pending(game, pid: int, kind: str, **extra) -> None:
     pid = int(pid)
-    data = {"kind": kind, **extra}
+    data = {**extra, "kind": kind}
     _pending[pid] = data
     try:
-        await game.set_user_pending(pid, kind, extra or {})
+        await game.set_user_pending(pid, kind, dict(data))
     except Exception:
         log.exception("persist pending failed kind=%s pid=%s", kind, pid)
 
@@ -2283,6 +2283,19 @@ def register_handlers(bot, app_ctx: dict):
                     return
 
                 # Unknown pending step — do not swallow input silently
+                if kind and str(kind).startswith("ad_"):
+                    # Re-try admin pending once more (import path / race)
+                    try:
+                        if await staff_panel.handle_admin_pending(game, bot, message, pid, text, st, reply):
+                            return
+                    except Exception:
+                        log.exception("staff pending retry")
+                    await reply(
+                        message,
+                        f"❌ ورودی ادمین پردازش نشد (مرحله: `{kind}`).\nدوباره از /aduty اقدام کنید یا /cancel بزنید.",
+                        main_kb(owner),
+                    )
+                    return
                 await _clear_pending(game, pid)
                 await reply(
                     message,

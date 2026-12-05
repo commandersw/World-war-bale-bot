@@ -69,7 +69,15 @@ async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> b
     # accept /admin /aduty admin aduty with optional @bot suffix
     base = low.split("@")[0].strip()
     if base not in ("admin", "aduty"):
-        return False
+        # Known admin pending prefix but no handler — keep pending and guide user
+    if str(kind).startswith("ad_"):
+        log.warning("unhandled admin pending kind=%s pid=%s", kind, pid)
+        await reply(
+            message,
+            f"این مرحله (`{kind}`) هنوز کامل نیست یا کد اشتباه است.\nاز /aduty دوباره اقدام کنید. برای لغو: /cancel",
+        )
+        return True
+    return False
     adm = await _ensure_admin_sys(game)
     if not adm:
         await reply(message, "❌ سیستم ادمین در دسترس نیست. چند لحظه بعد دوباره /aduty را بزنید.")
@@ -136,7 +144,15 @@ async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> b
 
 async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=None) -> bool:
     if not data or not str(data).startswith("ad:"):
-        return False
+        # Known admin pending prefix but no handler — keep pending and guide user
+    if str(kind).startswith("ad_"):
+        log.warning("unhandled admin pending kind=%s pid=%s", kind, pid)
+        await reply(
+            message,
+            f"این مرحله (`{kind}`) هنوز کامل نیست یا کد اشتباه است.\nاز /aduty دوباره اقدام کنید. برای لغو: /cancel",
+        )
+        return True
+    return False
     data = str(data).strip()
     adm = await _ensure_admin_sys(game)
     if not adm:
@@ -1571,7 +1587,15 @@ async def _show_player_admin(game, adm, admin_pid, tid, out):
 async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool:
     kind = (st or {}).get("kind") or ""
     if not kind.startswith("ad_"):
-        return False
+        # Known admin pending prefix but no handler — keep pending and guide user
+    if str(kind).startswith("ad_"):
+        log.warning("unhandled admin pending kind=%s pid=%s", kind, pid)
+        await reply(
+            message,
+            f"این مرحله (`{kind}`) هنوز کامل نیست یا کد اشتباه است.\nاز /aduty دوباره اقدام کنید. برای لغو: /cancel",
+        )
+        return True
+    return False
     from bot.ng_ui import _clear_pending, _set_pending, cancel_row, ik
     adm = await _ensure_admin_sys(game)
     if not adm:
@@ -2041,6 +2065,38 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
         )
         return True
 
+    if kind == "ad_tax_one_amt":
+        raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        try:
+            amt = float(raw.replace(",", "").replace("_", ""))
+        except Exception:
+            await reply(message, "مبلغ عددی بفرستید.")
+            return True
+        if amt <= 0:
+            await reply(message, "مبلغ باید مثبت باشد.")
+            return True
+        if not await adm.check_perm(pid, "players.tax"):
+            await reply(message, "❌ مجوز ندارید.")
+            return True
+        tid = int(st.get("target") or 0)
+        try:
+            row = await game.db.fetchrow(
+                "SELECT country_code FROM ng_countries WHERE owner_player_id=$1 LIMIT 1",
+                (tid,),
+            )
+            code = (row or {}).get("country_code")
+            if not code:
+                msg = "این بازیکن کشور فعالی ندارد."
+            elif hasattr(game, "admin_tax_user"):
+                msg = await game.admin_tax_user(pid, str(code), amt)
+            else:
+                msg = "متد مالیات کاربر در دسترس نیست."
+        except Exception as e:
+            msg = f"❌ {e}"
+        await _clear_pending(game, pid)
+        await reply(message, str(msg)[:3500], ik([[("↩️", f"ad:player:{tid}"), ("↩️ پنل", "ad:home")]]))
+        return True
+
     if kind == "ad_mass_tax_amt":
         raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
         try:
@@ -2344,4 +2400,12 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
         await reply(message, msg, ik([[("↩️", "ad:home")]]))
         return True
 
+    # Known admin pending prefix but no handler — keep pending and guide user
+    if str(kind).startswith("ad_"):
+        log.warning("unhandled admin pending kind=%s pid=%s", kind, pid)
+        await reply(
+            message,
+            f"این مرحله (`{kind}`) هنوز کامل نیست یا کد اشتباه است.\nاز /aduty دوباره اقدام کنید. برای لغو: /cancel",
+        )
+        return True
     return False
