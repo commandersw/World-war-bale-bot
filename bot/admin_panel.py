@@ -69,15 +69,7 @@ async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> b
     # accept /admin /aduty admin aduty with optional @bot suffix
     base = low.split("@")[0].strip()
     if base not in ("admin", "aduty"):
-        # Known admin pending prefix but no handler — keep pending and guide user
-    if str(kind).startswith("ad_"):
-        log.warning("unhandled admin pending kind=%s pid=%s", kind, pid)
-        await reply(
-            message,
-            f"این مرحله (`{kind}`) هنوز کامل نیست یا کد اشتباه است.\nاز /aduty دوباره اقدام کنید. برای لغو: /cancel",
-        )
-        return True
-    return False
+        return False
     adm = await _ensure_admin_sys(game)
     if not adm:
         await reply(message, "❌ سیستم ادمین در دسترس نیست. چند لحظه بعد دوباره /aduty را بزنید.")
