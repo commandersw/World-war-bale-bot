@@ -202,9 +202,12 @@ def can_assign_rank(actor_rank: str | None, target_new_rank: str) -> bool:
 def has_perm(rank: str | None, perm: str) -> bool:
     if not rank:
         return False
-    rank = str(rank).lower().strip()
-    if rank == "creator":
+    rank = str(rank).lower().strip().replace("-", "_").replace(" ", "_")
+    if rank in ("creator", "owner"):
         return True
+    # aliases
+    if rank in ("mod", "mods", "مدراتور"):
+        rank = "moderator"
     allowed = _PERMS.get(perm)
     if not allowed:
         return False
@@ -456,7 +459,22 @@ class AdminSystem:
         return str(st["rank"]) if st else None
 
     async def check_perm(self, pid: int, perm: str) -> bool:
+        try:
+            if self.game and getattr(self.game, "is_primary_owner", None) and self.game.is_primary_owner(int(pid)):
+                return True
+            if self.game and getattr(self.game, "is_owner", None) and self.game.is_owner(int(pid)):
+                return True
+        except Exception:
+            pass
         rank = await self.get_rank(pid)
+        if not rank:
+            # fallback: active staff row even if get_rank missed
+            try:
+                st = await self.get_staff(int(pid))
+                if st:
+                    rank = str(st.get("rank") or "").lower().strip()
+            except Exception:
+                pass
         return has_perm(rank, perm)
 
     async def format_staff_list_line(self, s: dict) -> str:

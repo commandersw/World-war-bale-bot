@@ -4617,13 +4617,14 @@ class Game:
     ) -> str:
         actor = int(actor)
         allowed = self.is_owner(actor)
-        if not allowed and getattr(self, "admin_sys", None):
+        if not allowed:
             try:
-                allowed = bool(await self.admin_sys.check_perm(actor, "players.ban"))
+                allowed = bool(await self.staff_can(actor, "players.ban"))
             except Exception:
+                log.exception("ban perm check")
                 allowed = False
         if not allowed:
-            raise GameError("مجاز نیستید")
+            raise GameError("مجاز نیستید — رنک شما اجازه بن ندارد یا در استاف فعال نیست.")
         # rank day caps for non-owner staff
         if not self.is_owner(actor) and getattr(self, "admin_sys", None):
             try:
@@ -5280,11 +5281,13 @@ class Game:
             return False
 
     async def assert_can_shop(self, pid: int | None = None) -> None:
-        """Block shop purchases when owner locked the shop or war is open."""
+        """Block shop only when owner explicitly locked it.
+
+        War open/closed no longer blocks purchases — players can buy in both states.
+        """
         if await self.is_shop_locked_by_owner():
             raise GameError("فروشگاه غیرفعال شده توسط مالک")
-        if await self.is_war_open():
-            raise GameError("تا وقتی جنگ باز است خرید از فروشگاه ممکن نیست")
+        # Explicitly ignore war_enabled / shop_during_war for purchase gate.
 
     async def set_shop_locked(self, actor: int, locked: bool) -> str:
         if not self.is_owner(int(actor)):
@@ -5316,7 +5319,11 @@ class Game:
         )
 
     async def set_war(self, actor: int, enabled: bool) -> str:
-        if not self.is_owner(actor):
+        actor = int(actor)
+        allowed = self.is_owner(actor)
+        if not allowed:
+            allowed = await self.staff_can(actor, "war.toggle")
+        if not allowed:
             raise GameError("مجاز نیستید")
         await self.db.execute(
             "UPDATE world_meta SET war_enabled=$1 WHERE id=1", (1 if enabled else 0,)
@@ -5324,7 +5331,11 @@ class Game:
         return "جنگ باز شد." if enabled else "جنگ بسته شد."
 
     async def set_nuclear(self, actor: int, enabled: bool) -> str:
-        if not self.is_owner(actor):
+        actor = int(actor)
+        allowed = self.is_owner(actor)
+        if not allowed:
+            allowed = await self.staff_can(actor, "nuclear.toggle")
+        if not allowed:
             raise GameError("مجاز نیستید")
         await self.db.execute(
             "UPDATE world_meta SET nuclear_enabled=$1 WHERE id=1", (1 if enabled else 0,)
