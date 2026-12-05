@@ -136,15 +136,7 @@ async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> b
 
 async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=None) -> bool:
     if not data or not str(data).startswith("ad:"):
-        # Known admin pending prefix but no handler — keep pending and guide user
-    if str(kind).startswith("ad_"):
-        log.warning("unhandled admin pending kind=%s pid=%s", kind, pid)
-        await reply(
-            message,
-            f"این مرحله (`{kind}`) هنوز کامل نیست یا کد اشتباه است.\nاز /aduty دوباره اقدام کنید. برای لغو: /cancel",
-        )
-        return True
-    return False
+        return False
     data = str(data).strip()
     adm = await _ensure_admin_sys(game)
     if not adm:
