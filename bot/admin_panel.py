@@ -1571,15 +1571,7 @@ async def _show_player_admin(game, adm, admin_pid, tid, out):
 async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool:
     kind = (st or {}).get("kind") or ""
     if not kind.startswith("ad_"):
-        # Known admin pending prefix but no handler — keep pending and guide user
-    if str(kind).startswith("ad_"):
-        log.warning("unhandled admin pending kind=%s pid=%s", kind, pid)
-        await reply(
-            message,
-            f"این مرحله (`{kind}`) هنوز کامل نیست یا کد اشتباه است.\nاز /aduty دوباره اقدام کنید. برای لغو: /cancel",
-        )
-        return True
-    return False
+        return False
     from bot.ng_ui import _clear_pending, _set_pending, cancel_row, ik
     adm = await _ensure_admin_sys(game)
     if not adm:
