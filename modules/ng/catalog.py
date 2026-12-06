@@ -183,7 +183,7 @@ if "d_nuke_shield" not in _CAT_CODES:
         "name_en": "Anti-Nuclear Shield",
         "origin_fa": "عمومی",
         "description_fa": "سامانه ویژه رهگیری تهدید هسته‌ای بازی — هر واحد مصرفی نیست ولی نگهداری دارد",
-        "unit_price": 300_000_000,
+        "unit_price": 600_000_000,
         "max_per_order": 5,
         "power_score": 0.0,
         "damage": 0.0,

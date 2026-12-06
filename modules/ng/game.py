@@ -534,11 +534,8 @@ class Game:
                 )
 
     def starting_capital(self, code: str) -> float:
-
-        data = {c["code"]: c for c in json.loads(SEED_PATH.read_text(encoding="utf-8"))}
-        mult = float(data.get(code, {}).get("capital_mult", 0.8))
-        base = random.uniform(50_000_000, 100_000_000)
-        return round(base * mult, 2)
+        """Initial treasury on first claim: random 500M–700M for every country."""
+        return float(random.randint(500_000_000, 700_000_000))
 
     # ---------- players ----------
     async def ensure_staff_countries(self) -> None:
@@ -1252,6 +1249,25 @@ class Game:
                 (code, pid),
             )
         # ANON is a normal country; no special on_claim hooks
+        # Guarantee base daily income 300M for newly claimed countries
+        try:
+            await self.db.execute(
+                """
+                INSERT INTO ng_country_control (country_code, base_daily_income)
+                VALUES ($1, $2)
+                ON CONFLICT (country_code) DO UPDATE
+                SET base_daily_income = GREATEST(COALESCE(ng_country_control.base_daily_income, 0), $2)
+                """,
+                (code, float(self.BASE_DAILY_GRANT)),
+            )
+        except Exception:
+            try:
+                await self.db.execute(
+                    "UPDATE ng_country_control SET base_daily_income=$1 WHERE country_code=$2",
+                    (float(self.BASE_DAILY_GRANT), code),
+                )
+            except Exception:
+                log.exception("set base_daily_income on claim")
         await self.log_activity("claim", f"انتخاب کشور {await self.country_name_only(code)}", code, pid)
         return await self.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (code,))
 
@@ -6793,11 +6809,19 @@ class Game:
                 )
                 """
             )
+            await self.db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ng_nuke_shield_wear (
+                    country_code TEXT PRIMARY KEY,
+                    hits INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
         except Exception:
             log.exception("ensure nuke shield meta")
 
     async def expire_nuke_shields(self, country_code: str | None = None) -> int:
-        """Remove expired anti-nuke units (12h lifetime). Returns removed qty total."""
+        """Remove expired anti-nuke units (3h lifetime). Returns removed qty total."""
         await self.ensure_nuke_shield_meta()
         now = datetime.now(timezone.utc)
         removed = 0
@@ -6850,10 +6874,10 @@ class Game:
         return removed
 
     async def register_nuke_shield_buy(self, country_code: str) -> None:
-        """After successful buy of 1 shield: set 12h expiry and 24h buy cooldown."""
+        """After successful buy of 1 shield: set 3h expiry and 24h buy cooldown."""
         await self.ensure_nuke_shield_meta()
         now = datetime.now(timezone.utc)
-        exp = (now + timedelta(hours=12)).isoformat()
+        exp = (now + timedelta(hours=3)).isoformat()
         last = now.isoformat()
         row = await self.db.fetchrow(
             "SELECT country_code FROM ng_nuke_shield_meta WHERE country_code=$1",
@@ -8298,6 +8322,10 @@ class Game:
         if attacker == defender:
             raise GameError("نامعتبر")
         test_atk = await self.is_test_active_for_country(attacker) or free_atk
+        try:
+            await self.ensure_nuke_shield_meta()
+        except Exception:
+            log.exception("pre-nuke shield meta")
         async with self.db.transaction() as tx:
             a = await tx.fetchrow(
                 "SELECT * FROM ng_countries WHERE country_code=$1 AND owner_player_id=$2",
@@ -8378,21 +8406,30 @@ class Game:
             shield_blocked = False
             shield_note = ""
             try:
-                try:
-                    await self.expire_nuke_shields(defender)
-                except Exception:
-                    pass
-                inv_s = await tx.fetchrow(
+                await tx.execute("SAVEPOINT nuke_shield_sp")
+                inv_sh = await tx.fetchrow(
                     "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code='d_nuke_shield'",
                     (defender,),
                 )
-                shield_q = float((inv_s or {}).get("quantity") or 0)
-                if shield_q > 0:
-                    # Full absorb — cyber disable must not reduce this
+                shield_q = float((inv_sh or {}).get("quantity") or 0)
+                # also require non-expired meta if present
+                meta_sh = await tx.fetchrow(
+                    "SELECT expires_at FROM ng_nuke_shield_meta WHERE country_code=$1",
+                    (defender,),
+                )
+                active = shield_q >= 1
+                if meta_sh and meta_sh.get("expires_at"):
+                    try:
+                        exp_dt = datetime.fromisoformat(str(meta_sh["expires_at"]).replace("Z", "+00:00"))
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                        if exp_dt <= now:
+                            active = False
+                    except Exception:
+                        pass
+                if active:
                     shield_blocked = True
-                    intercepted = float(damage)
                     damage = 0.0
-                    # durability tracking: 3 nuclear hits per unit
                     wear = await tx.fetchrow(
                         "SELECT hits FROM ng_nuke_shield_wear WHERE country_code=$1",
                         (defender,),
@@ -8427,8 +8464,13 @@ class Game:
                         shield_note = "🛡 پدافند ضد اتم ضربه را کامل گرفت و پس از ۳ ضربه ۱ واحد از بین رفت."
                     else:
                         shield_note = f"🛡 پدافند ضد اتم ضربه را کامل گرفت ({hits}/۳ تا فرسایش واحد)."
+                await tx.execute("RELEASE SAVEPOINT nuke_shield_sp")
             except Exception:
                 log.exception("nuke shield absorb")
+                try:
+                    await tx.execute("ROLLBACK TO SAVEPOINT nuke_shield_sp")
+                except Exception:
+                    log.exception("rollback shield savepoint")
                 shield_blocked = False
             if not shield_blocked:
                 intercepted = damage * cover
