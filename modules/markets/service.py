@@ -265,6 +265,11 @@ class MarketService:
         unit_price = float(unit_price)
         if qty <= 0 or unit_price <= 0:
             raise MarketError("تعداد یا قیمت نامعتبر است.")
+        base = float(item.get("unit_price") or 0)
+        if base > 0 and unit_price > base * 2.0 + 1e-6:
+            raise MarketError(
+                f"سقف قیمت: حداکثر {int(base * 2):,} (۲× قیمت فروشگاه {int(base):,})"
+            )
         async with self.db.transaction() as tx:
             inv = await tx.fetchrow(
                 "SELECT quantity FROM inventory_items WHERE country_code=$1 AND item_code=$2",

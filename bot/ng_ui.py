@@ -1565,9 +1565,24 @@ def register_handlers(bot, app_ctx: dict):
                             raise ValueError("عدد نامعتبر")
                         item = st.get("item")
                         await _set_pending(game, pid, "mkt_price", item=item, qty=qty)
+                        try:
+                            await game._reload_catalog_prices()
+                        except Exception:
+                            pass
+                        try:
+                            base = float((game._cat.get(item) or {}).get("unit_price") or 0)
+                            cap = base * 2.0 if base > 0 else 0
+                        except Exception:
+                            base, cap = 0, 0
+                        prompt = "قیمت واحد پیشنهادی را بنویسید:"
+                        if base > 0:
+                            prompt += (
+                                f"\n\n📌 قیمت فروشگاه: {int(base):,}"
+                                f"\n🔒 حداکثر مجاز آگهی: {int(cap):,} (۲ برابر)"
+                            )
                         await reply(
                             message,
-                            "قیمت واحد پیشنهادی را بنویسید:",
+                            prompt,
                             ik([cancel_row()]),
                         )
                     except ValueError:

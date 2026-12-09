@@ -84,6 +84,20 @@ async def execute_oil_trade(
         raise ValueError("مقدار یا قیمت نامعتبر است.")
     if seller_code == buyer_code:
         raise ValueError("فروشنده و خریدار یکسان هستند.")
+    # Player P2P oil price ceiling: 2× official reference
+    try:
+        from modules.ng.oil_resource import BASE_OIL_UNIT_PRICE
+        base_oil = float(BASE_OIL_UNIT_PRICE)
+        cap_oil = base_oil * 2.0
+        if unit_price > cap_oil + 1e-6:
+            raise ValueError(
+                f"سقف قیمت نفت: حداکثر {int(cap_oil):,} "
+                f"(۲× قیمت مرجع {int(base_oil):,})"
+            )
+    except ValueError:
+        raise
+    except Exception:
+        pass
     total = barrels * unit_price
     ck = (client_key or "").strip() or None
 

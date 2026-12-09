@@ -1838,11 +1838,42 @@ class Game:
         )
         return rows[page * per : (page + 1) * per]
 
+
+    def max_player_sell_unit_price(self, item_code: str) -> float:
+        """Ceiling for player-set unit price on free market / P2P (2× catalog)."""
+        meta = (getattr(self, "_cat", None) or {}).get(item_code) or {}
+        base = float(meta.get("unit_price") or 0)
+        if base <= 0:
+            return 0.0
+        return float(base) * 2.0
+
+    def assert_player_price_within_cap(self, item_code: str, unit_price: float) -> None:
+        unit_price = float(unit_price)
+        if unit_price <= 0:
+            raise GameError("قیمت نامعتبر است.")
+        cap = self.max_player_sell_unit_price(item_code)
+        if cap <= 0:
+            # unknown catalog item — still allow only if we have no base? reject high abuse
+            raise GameError("قیمت مرجع این آیتم در فروشگاه یافت نشد؛ ثبت آگهی ممکن نیست.")
+        if unit_price > cap + 1e-6:
+            base = cap / 2.0
+            raise GameError(
+                f"❌ سقف قیمت رعایت نشده است.\n"
+                f"قیمت فروشگاه: {int(base):,}\n"
+                f"حداکثر قیمت مجاز آگهی: {int(cap):,} (۲ برابر قیمت واقعی)\n"
+                f"قیمت پیشنهادی شما: {int(unit_price):,}"
+            )
+
     async def market_create(self, code: str, item: str, qty: float, price: float, pid: int) -> str:
         qty = float(qty)
         price = float(price)
         if qty <= 0 or price <= 0:
             raise GameError("مقدار/قیمت نامعتبر")
+        try:
+            await self._reload_catalog_prices()
+        except Exception:
+            pass
+        self.assert_player_price_within_cap(item, price)
         async with self.db.transaction() as tx:
             inv = await tx.fetchrow(
                 "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code=$2",
@@ -6011,6 +6042,29 @@ class Game:
         )
         if not buyer or buyer.get("owner_player_id") is None:
             raise GameError("کشور خریدار معتبر نیست.")
+        unit_price = float(unit_price)
+        if unit_price <= 0:
+            raise GameError("قیمت نفت نامعتبر است.")
+        try:
+            from modules.ng.oil_resource import BASE_OIL_UNIT_PRICE
+            mult = 1.0
+            try:
+                mult = float(await self.control.global_oil_price_mult())
+            except Exception:
+                mult = 1.0
+            base_oil = float(BASE_OIL_UNIT_PRICE) * mult
+            cap_oil = base_oil * 2.0
+            if unit_price > cap_oil + 1e-6:
+                raise GameError(
+                    f"❌ سقف قیمت نفت رعایت نشده.\n"
+                    f"قیمت مرجع: {int(base_oil):,}\n"
+                    f"حداکثر مجاز: {int(cap_oil):,} (۲ برابر)\n"
+                    f"پیشنهادی: {int(unit_price):,}"
+                )
+        except GameError:
+            raise
+        except Exception:
+            pass
         try:
             from modules.ng.oil_trade import execute_oil_trade
             import uuid
