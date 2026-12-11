@@ -1,4 +1,4 @@
-"""UI handlers for paid (toman) shop."""
+"""UI handlers for paid (toman) shop — full operational callbacks."""
 from __future__ import annotations
 
 import logging
@@ -22,6 +22,14 @@ from modules.ng.paid_shop import (
 
 log = logging.getLogger(__name__)
 
+LABELS = {
+    PRODUCT_TREASURY: "💰 خزانه",
+    PRODUCT_HP2000: "❤️ ظرفیت جون ۲۰۰۰",
+    PRODUCT_HP_FILL: "💉 پر کردن جون",
+    PRODUCT_ATOM: "☢️ بمب اتم",
+    PRODUCT_COUNTRY: "🏳️ کشور شخصی",
+}
+
 
 def pshop_home_kb():
     return [
@@ -35,50 +43,80 @@ def pshop_home_kb():
 
 def pshop_home_text():
     return (
-        "🛍️ *فروشگاه آیتم پولی*\n"
+        "🛍️ فروشگاه آیتم پولی\n"
         "━━━━━━━━━━━━\n"
         "خرید با تومان واقعی (کارت‌به‌کارت / پاکت هدیه)\n"
         "پس از پرداخت، مالک سفارش را بررسی و تحویل می‌دهد.\n\n"
-        "حتی بدون کشور می‌توانید سبد بسازید؛ "
-        "تحویل خزانه/جون/تجهیزات نیازمند کشور است."
+        "بدون کشور هم می‌توانید بخرید؛ اعتبار تا زمان گرفتن کشور نگه داشته می‌شود."
     )
 
 
-async def handle_pshop_callback(game, pid, data, out, ik, _set_pending, _clear_pending, _get_pending, message=None):
-    shop: PaidShopService = game.paid_shop
-    parts = data.split(":")
-    # ng:pshop:xxx
-    action = parts[2] if len(parts) > 2 else "home"
+def _tre_kb():
+    return [
+        [("➖ ۱M", "ng:pshop:tre:-1"), ("➕ ۱M", "ng:pshop:tre:+1")],
+        [("➖ ۱۰M", "ng:pshop:tre:-10"), ("➕ ۱۰M", "ng:pshop:tre:+10")],
+        [("✅ افزودن به سبد", "ng:pshop:tre:add"), ("🔄 ریست", "ng:pshop:tre:rst")],
+        [("🔙 فروشگاه", "ng:pshop:home")],
+    ]
 
-    if action in ("home", ""):
+
+def _atom_kb():
+    return [
+        [("➖۱", "ng:pshop:atom:-1"), ("➕۱", "ng:pshop:atom:+1")],
+        [("➖۱۰", "ng:pshop:atom:-10"), ("➕۱۰", "ng:pshop:atom:+10")],
+        [("✅ افزودن به سبد", "ng:pshop:atom:add")],
+        [("🔙 فروشگاه", "ng:pshop:home")],
+    ]
+
+
+def _tre_text(amt: int) -> str:
+    cost = (amt // TREASURY_UNIT) * TREASURY_TOMAN_PER_UNIT
+    return (
+        "💰 خرید خزانه\n"
+        f"حداقل {TREASURY_MIN:,} | حداکثر {TREASURY_MAX:,}\n"
+        f"هر ۱ میلیون = {TREASURY_TOMAN_PER_UNIT:,} تومان\n\n"
+        f"مقدار انتخابی: {amt:,}\n"
+        f"هزینه: {cost:,} تومان"
+    )
+
+
+async def _ensure_shop(game) -> PaidShopService:
+    shop = getattr(game, "paid_shop", None)
+    if shop is None:
+        from modules.ng.paid_shop import PaidShopService as PSS
+        shop = PSS(game.db, game=game)
+        game.paid_shop = shop
+    try:
+        await shop.ensure_schema()
+    except Exception:
+        log.exception("pshop ensure_schema")
+    return shop
+
+
+async def handle_pshop_callback(game, pid, data, out, ik, _set_pending, _clear_pending, _get_pending, message=None):
+    shop = await _ensure_shop(game)
+    pid = int(pid)
+    parts = (data or "").split(":")
+    # ng:pshop | ng:pshop:home | ng:pshop:tre | ng:pshop:tre:+1 | ng:pshop:own:ok:12
+    action = parts[2] if len(parts) > 2 else "home"
+    sub = parts[3] if len(parts) > 3 else ""
+
+    # ── Home ──────────────────────────────────────────────
+    if action in ("home", "", "menu"):
         await out(pshop_home_text(), ik(pshop_home_kb()))
         return True
 
+    # ── Treasury ──────────────────────────────────────────
     if action == "tre":
-        await _set_pending(game, pid, "pshop_tre", amount=TREASURY_MIN)
-        amt = TREASURY_MIN
-        cost = (amt // TREASURY_UNIT) * TREASURY_TOMAN_PER_UNIT
-        await out(
-            f"💰 خرید خزانه\nحداقل {TREASURY_MIN:,} / حداکثر {TREASURY_MAX:,}\n"
-            f"هر ۱ میلیون = {TREASURY_TOMAN_PER_UNIT:,} تومان\n\n"
-            f"مقدار: {amt:,}\nهزینه: {cost:,} تومان",
-            ik([
-                [("➖۱M", "ng:pshop:tre:-1"), ("➕۱M", "ng:pshop:tre:+1")],
-                [("➖۱۰M", "ng:pshop:tre:-10"), ("➕۱۰M", "ng:pshop:tre:+10")],
-                [("✅ افزودن به سبد", "ng:pshop:tre:add"), ("🔄 ریست", "ng:pshop:tre:rst")],
-                [("🔙 فروشگاه", "ng:pshop:home")],
-            ]),
-        )
-        return True
-
-    if action == "tre" or (len(parts) > 3 and parts[2] == "tre"):
-        pass
-
-    # treasury subactions: ng:pshop:tre:+1
-    if len(parts) >= 4 and parts[2] == "tre":
-        sub = parts[3]
         st = await _get_pending(game, pid) or {}
         amt = int(st.get("amount") or TREASURY_MIN) if st.get("kind") == "pshop_tre" else TREASURY_MIN
+        if not sub or sub in ("open", "menu"):
+            amt = TREASURY_MIN if not sub or sub == "open" else amt
+            if sub == "open" or not sub:
+                amt = TREASURY_MIN
+            await _set_pending(game, pid, "pshop_tre", amount=amt)
+            await out(_tre_text(amt), ik(_tre_kb()))
+            return True
         if sub == "+1":
             amt = min(TREASURY_MAX, amt + TREASURY_UNIT)
         elif sub == "+10":
@@ -91,25 +129,21 @@ async def handle_pshop_callback(game, pid, data, out, ik, _set_pending, _clear_p
             amt = TREASURY_MIN
         elif sub == "add":
             try:
-                msg = await shop.add_treasury(pid, amt)
-                await _clear_pending(game, pid)
-                await out(msg + "\n\n" + pshop_home_text(), ik(pshop_home_kb()))
+                msg = await shop.add_treasury(pid, int(amt))
             except PaidShopError as e:
                 await out(str(e), ik([[("🔙 فروشگاه", "ng:pshop:home")]]))
+                return True
+            await _clear_pending(game, pid)
+            await out(msg + "\n\n" + pshop_home_text(), ik(pshop_home_kb()))
+            return True
+        else:
+            await out(_tre_text(amt), ik(_tre_kb()))
             return True
         await _set_pending(game, pid, "pshop_tre", amount=amt)
-        cost = (amt // TREASURY_UNIT) * TREASURY_TOMAN_PER_UNIT
-        await out(
-            f"💰 خرید خزانه\nمقدار: {amt:,}\nهزینه: {cost:,} تومان",
-            ik([
-                [("➖۱M", "ng:pshop:tre:-1"), ("➕۱M", "ng:pshop:tre:+1")],
-                [("➖۱۰M", "ng:pshop:tre:-10"), ("➕۱۰M", "ng:pshop:tre:+10")],
-                [("✅ افزودن به سبد", "ng:pshop:tre:add"), ("🔄 ریست", "ng:pshop:tre:rst")],
-                [("🔙 فروشگاه", "ng:pshop:home")],
-            ]),
-        )
+        await out(_tre_text(amt), ik(_tre_kb()))
         return True
 
+    # ── HP 2000 ───────────────────────────────────────────
     if action == "hp2":
         try:
             msg = await shop.add_hp2000(pid)
@@ -118,6 +152,7 @@ async def handle_pshop_callback(game, pid, data, out, ik, _set_pending, _clear_p
             await out(str(e), ik([[("🔙 فروشگاه", "ng:pshop:home")]]))
         return True
 
+    # ── HP fill ───────────────────────────────────────────
     if action == "hpf":
         try:
             msg = await shop.add_hp_fill(pid)
@@ -126,13 +161,19 @@ async def handle_pshop_callback(game, pid, data, out, ik, _set_pending, _clear_p
             await out(str(e), ik([[("🔙 فروشگاه", "ng:pshop:home")]]))
         return True
 
-    if action == "atom" or (len(parts) >= 4 and parts[2] == "atom"):
-        sub = parts[3] if len(parts) >= 4 else "open"
+    # ── Atoms ─────────────────────────────────────────────
+    if action == "atom":
         st = await _get_pending(game, pid) or {}
         qty = int(st.get("qty") or 1) if st.get("kind") == "pshop_atom" else 1
-        if sub == "open":
+        if not sub or sub == "open":
             qty = 1
-        elif sub == "+1":
+            await _set_pending(game, pid, "pshop_atom", qty=qty)
+            await out(
+                f"☢️ بمب اتم\nهر عدد: {ATOM_PRICE:,} تومان\nتعداد: {qty}\nجمع: {qty * ATOM_PRICE:,} تومان",
+                ik(_atom_kb()),
+            )
+            return True
+        if sub == "+1":
             qty = min(1000, qty + 1)
         elif sub == "+10":
             qty = min(1000, qty + 10)
@@ -143,23 +184,20 @@ async def handle_pshop_callback(game, pid, data, out, ik, _set_pending, _clear_p
         elif sub == "add":
             try:
                 msg = await shop.add_atoms(pid, qty)
-                await _clear_pending(game, pid)
-                await out(msg, ik([[("🛒 سبد", "ng:pshop:cart"), ("🔙 فروشگاه", "ng:pshop:home")]]))
             except PaidShopError as e:
                 await out(str(e), ik([[("🔙 فروشگاه", "ng:pshop:home")]]))
+                return True
+            await _clear_pending(game, pid)
+            await out(msg, ik([[("🛒 سبد", "ng:pshop:cart"), ("🔙 فروشگاه", "ng:pshop:home")]]))
             return True
         await _set_pending(game, pid, "pshop_atom", qty=qty)
         await out(
             f"☢️ بمب اتم\nهر عدد: {ATOM_PRICE:,} تومان\nتعداد: {qty}\nجمع: {qty * ATOM_PRICE:,} تومان",
-            ik([
-                [("➖۱", "ng:pshop:atom:-1"), ("➕۱", "ng:pshop:atom:+1")],
-                [("➖۱۰", "ng:pshop:atom:-10"), ("➕۱۰", "ng:pshop:atom:+10")],
-                [("✅ افزودن به سبد", "ng:pshop:atom:add")],
-                [("🔙 فروشگاه", "ng:pshop:home")],
-            ]),
+            ik(_atom_kb()),
         )
         return True
 
+    # ── Personal country ──────────────────────────────────
     if action == "cty":
         await _set_pending(game, pid, "pshop_cty_name")
         await out(
@@ -171,143 +209,184 @@ async def handle_pshop_callback(game, pid, data, out, ik, _set_pending, _clear_p
         )
         return True
 
+    # ── Cart ──────────────────────────────────────────────
     if action == "cart":
-        items = await shop.cart_list(pid)
-        rows = []
-        for it in items:
-            code = it["product_code"]
-            rows.append([(f"🗑 حذف {code}", f"ng:pshop:rm:{code}")])
-        rows.append([("💳 تسویه", "ng:pshop:pay"), ("🗑 خالی کردن", "ng:pshop:clear")])
-        rows.append([("🔙 فروشگاه", "ng:pshop:home")])
-        await out(shop.format_cart(items), ik(rows))
+        try:
+            items = await shop.cart_list(pid)
+            text = shop.format_cart(items)
+            rows = []
+            for it in items:
+                code = it.get("product_code") or ""
+                label = LABELS.get(code, code)
+                rows.append([(f"🗑 حذف {label}", f"ng:pshop:rm:{code}")])
+            if items:
+                rows.append([("💳 تسویه حساب", "ng:pshop:pay"), ("🗑 خالی کردن سبد", "ng:pshop:clear")])
+            rows.append([("🔙 فروشگاه", "ng:pshop:home")])
+            await out(text, ik(rows))
+        except Exception as e:
+            log.exception("pshop cart")
+            await out(
+                f"خطا در بارگذاری سبد: {type(e).__name__}\nدوباره تلاش کنید.",
+                ik([[("🔙 فروشگاه", "ng:pshop:home")]]),
+            )
         return True
 
-    if action == "rm" and len(parts) >= 4:
-        await shop.cart_remove(pid, parts[3])
-        items = await shop.cart_list(pid)
-        await out(shop.format_cart(items), ik([
-            [("💳 تسویه", "ng:pshop:pay")],
-            [("🔙 فروشگاه", "ng:pshop:home")],
-        ]))
+    if action == "rm" and sub:
+        try:
+            await shop.cart_remove(pid, sub)
+            items = await shop.cart_list(pid)
+            text = shop.format_cart(items)
+            rows = [[(f"🗑 حذف {LABELS.get(it.get('product_code'), it.get('product_code'))}", f"ng:pshop:rm:{it.get('product_code')}")] for it in items]
+            if items:
+                rows.append([("💳 تسویه حساب", "ng:pshop:pay"), ("🗑 خالی کردن سبد", "ng:pshop:clear")])
+            rows.append([("🔙 فروشگاه", "ng:pshop:home")])
+            await out(text, ik(rows))
+        except Exception as e:
+            log.exception("pshop rm")
+            await out(f"خطا در حذف: {type(e).__name__}", ik([[("🛒 سبد", "ng:pshop:cart")]]))
         return True
 
     if action == "clear":
-        await shop.cart_clear(pid)
-        await out("سبد خالی شد.", ik(pshop_home_kb()))
-        return True
-
-    if action == "pay":
-        items = await shop.cart_list(pid)
-        if not items:
-            await out("سبد خالی است.", ik(pshop_home_kb()))
-            return True
-        await out(
-            shop.format_cart(items) + "\n\nروش پرداخت را انتخاب کنید:",
-            ik([
-                [("💳 کارت‌به‌کارت", "ng:pshop:method:card")],
-                [("🎁 پاکت هدیه", "ng:pshop:method:packet")],
-                [("🔙 سبد", "ng:pshop:cart")],
-            ]),
-        )
-        return True
-
-    if action == "method" and len(parts) >= 4:
-        method = parts[3]
         try:
-            order = await shop.create_order(pid, method)
+            await shop.cart_clear(pid)
+            await out("🗑 سبد خالی شد.", ik(pshop_home_kb()))
+        except Exception as e:
+            log.exception("pshop clear")
+            await out(f"خطا: {type(e).__name__}", ik(pshop_home_kb()))
+        return True
+
+    # ── Checkout ──────────────────────────────────────────
+    if action == "pay":
+        try:
+            items = await shop.cart_list(pid)
+            if not items:
+                await out("سبد خرید خالی است.", ik(pshop_home_kb()))
+                return True
+            await out(
+                shop.format_cart(items) + "\n\nروش پرداخت را انتخاب کنید:",
+                ik([
+                    [("💳 کارت‌به‌کارت", "ng:pshop:method:card")],
+                    [("🎁 پاکت هدیه", "ng:pshop:method:packet")],
+                    [("🔙 سبد", "ng:pshop:cart")],
+                ]),
+            )
+        except Exception as e:
+            log.exception("pshop pay")
+            await out(f"خطا در تسویه: {type(e).__name__}", ik(pshop_home_kb()))
+        return True
+
+    if action == "method" and sub in ("card", "packet"):
+        try:
+            order = await shop.create_order(pid, sub)
         except PaidShopError as e:
             await out(str(e), ik(pshop_home_kb()))
             return True
-        await _set_pending(game, pid, "pshop_pay", order_id=order["id"], method=method)
+        except Exception as e:
+            log.exception("pshop create_order")
+            await out(f"خطا در ثبت سفارش: {type(e).__name__}", ik(pshop_home_kb()))
+            return True
+        await _set_pending(game, pid, "pshop_pay", order_id=int(order["id"]), method=sub)
         text = shop.payment_text(order)
-        if method == "packet":
+        if sub == "packet":
             kb = [[("✅ پرداخت کردم", f"ng:pshop:paid:{order['id']}")], [("🔙 فروشگاه", "ng:pshop:home")]]
         else:
             kb = [[("✅ پرداخت کردم و ادامه", f"ng:pshop:paid:{order['id']}")], [("🔙 فروشگاه", "ng:pshop:home")]]
         await out(text, ik(kb))
         return True
 
-    if action == "paid" and len(parts) >= 4:
-        oid = int(parts[3])
-        order = await shop.get_order(oid)
-        if not order or int(order["player_id"]) != int(pid):
-            await out("سفارش یافت نشد.", ik(pshop_home_kb()))
-            return True
-        method = order.get("payment_method") or "card"
-        if method == "packet":
-            order = await shop.mark_awaiting_review(oid, pid)
-            await _notify_owner_order(game, order, out)
-            await _clear_pending(game, pid)
-            await out(
-                f"سفارش #{oid} برای بررسی مالک ثبت شد. پس از تأیید، آیتم‌ها اعمال می‌شوند.",
-                ik(pshop_home_kb()),
-            )
-        else:
-            await _set_pending(game, pid, "pshop_receipt", order_id=oid)
-            await out(
-                "📸 لطفاً *عکس رسید واریزی* را همین‌جا ارسال کنید.",
-                ik([[("❌ انصراف", "ng:pshop:home")]]),
-            )
+    if action == "paid" and sub.isdigit():
+        oid = int(sub)
+        try:
+            order = await shop.get_order(oid)
+            if not order or int(order["player_id"]) != pid:
+                await out("سفارش یافت نشد.", ik(pshop_home_kb()))
+                return True
+            method = order.get("payment_method") or "card"
+            if method == "packet":
+                order = await shop.mark_awaiting_review(oid, pid)
+                await _notify_owner_order(game, order)
+                await _clear_pending(game, pid)
+                await out(
+                    f"✅ سفارش #{oid} برای بررسی مالک ثبت شد.",
+                    ik(pshop_home_kb()),
+                )
+            else:
+                await _set_pending(game, pid, "pshop_receipt", order_id=oid)
+                await out(
+                    "📸 لطفاً عکس رسید واریزی را همین‌جا ارسال کنید.",
+                    ik([[("❌ انصراف", "ng:pshop:home")]]),
+                )
+        except PaidShopError as e:
+            await out(str(e), ik(pshop_home_kb()))
+        except Exception as e:
+            log.exception("pshop paid")
+            await out(f"خطا: {type(e).__name__}", ik(pshop_home_kb()))
         return True
 
-    # Owner actions
+    # ── Owner actions: ng:pshop:own:ok:ID ─────────────────
     if action == "own" and len(parts) >= 5:
-        sub = parts[3]
-        oid = int(parts[4])
+        op = parts[3]
+        try:
+            oid = int(parts[4])
+        except Exception:
+            await out("شناسه سفارش نامعتبر.")
+            return True
         owner_ok = False
         try:
             if game.owner_id and int(pid) == int(game.owner_id):
                 owner_ok = True
-            if int(pid) in set(int(x) for x in (getattr(game, "_extra_owner_ids", set()) or set())):
-                owner_ok = True
+            for x in getattr(game, "_extra_owner_ids", set()) or set():
+                if int(pid) == int(x):
+                    owner_ok = True
         except Exception:
             pass
         if not owner_ok:
             await out("⛔ فقط مالک.")
             return True
-        if sub == "ok":
+        if op == "ok":
             try:
                 notes = await shop.approve_order(oid, pid)
                 order = await shop.get_order(oid)
-                try:
-                    await game.db  # noop
-                    # notify player
-                    from bot.ng_ui import _send_private  # may not exist
-                except Exception:
-                    pass
                 await out(notes)
-                # try notify player
-                try:
-                    pl = int(order["player_id"])
-                    bot = getattr(game, "_bot_ref", None)
-                except Exception:
-                    pass
-                await _notify_player(game, int(order["player_id"]), notes)
+                if order:
+                    await _notify_player(game, int(order["player_id"]), notes)
             except PaidShopError as e:
                 await out(str(e))
+            except Exception as e:
+                log.exception("pshop approve")
+                await out(f"خطا در تأیید: {type(e).__name__}")
             return True
-        if sub == "no":
+        if op == "no":
             await _set_pending(game, pid, "pshop_reject", order_id=oid)
             await out(f"دلیل رد سفارش #{oid} را بنویسید:")
             return True
-        if sub == "rcpt":
+        if op == "rcpt":
             order = await shop.get_order(oid)
-            fid = order.get("receipt_file_id") if order else None
+            fid = (order or {}).get("receipt_file_id")
             if not fid:
                 await out("رسیدی ثبت نشده است.")
             else:
-                await out(f"file_id رسید سفارش #{oid}:\n`{fid}`\n(از چت با کاربر/فیش ارسال‌شده مشاهده کنید)")
+                bot = getattr(game, "_bot_ref", None)
+                if bot:
+                    try:
+                        await bot.send_photo(pid, photo=fid, caption=f"رسید سفارش #{oid}")
+                    except Exception:
+                        await out(f"file_id رسید:\n{fid}")
+                else:
+                    await out(f"file_id رسید:\n{fid}")
             return True
 
     await out(pshop_home_text(), ik(pshop_home_kb()))
     return True
 
 
-async def _notify_owner_order(game, order, out=None):
-    shop = game.paid_shop
+async def _notify_owner_order(game, order):
+    shop = await _ensure_shop(game)
     pid = int(order["player_id"])
     try:
-        pl = await game.db.fetchrow("SELECT username, display_name FROM ng_players WHERE player_id=$1", (pid,))
+        pl = await game.db.fetchrow(
+            "SELECT username, display_name FROM ng_players WHERE player_id=$1", (pid,)
+        )
     except Exception:
         pl = None
     uname = (pl or {}).get("username") if pl else None
@@ -315,7 +394,7 @@ async def _notify_owner_order(game, order, out=None):
     label = f"{dname or ''} @{uname} ({pid})".strip() if pl else str(pid)
     text = shop.owner_order_text(order, label)
     oids = set()
-    if game.owner_id:
+    if getattr(game, "owner_id", None):
         oids.add(int(game.owner_id))
     for x in getattr(game, "_extra_owner_ids", set()) or set():
         try:
@@ -323,21 +402,22 @@ async def _notify_owner_order(game, order, out=None):
         except Exception:
             pass
     bot = getattr(game, "_bot_ref", None)
+    if not bot:
+        log.warning("paid_shop: no bot ref for owner notify")
+        return
+    from bot.ng_ui import ik
     kb_rows = [
         [("✅ تأیید", f"ng:pshop:own:ok:{order['id']}"), ("❌ رد", f"ng:pshop:own:no:{order['id']}")],
         [("🖼 رسید", f"ng:pshop:own:rcpt:{order['id']}")],
     ]
-    if bot is None:
-        log.warning("paid_shop: no bot ref for owner notify")
-        return
-    from bot.ng_ui import ik
+    markup = ik(kb_rows)
     for oid in oids:
         try:
             try:
-                await bot.send_message(oid, text[:3500], components=ik(kb_rows))
+                await bot.send_message(oid, text[:3500], components=markup)
             except TypeError:
                 try:
-                    await bot.send_message(oid, text[:3500], reply_markup=ik(kb_rows))
+                    await bot.send_message(oid, text[:3500], reply_markup=markup)
                 except Exception:
                     await bot.send_message(oid, text[:3500])
             fid = order.get("receipt_file_id")
@@ -345,10 +425,7 @@ async def _notify_owner_order(game, order, out=None):
                 try:
                     await bot.send_photo(oid, photo=fid, caption=f"رسید سفارش #{order['id']}")
                 except Exception:
-                    try:
-                        await bot.send_message(oid, f"ارسال عکس رسید ناموفق — file_id={fid}")
-                    except Exception:
-                        pass
+                    log.exception("send receipt photo to owner")
         except Exception:
             log.exception("notify owner %s", oid)
 
@@ -358,18 +435,17 @@ async def _notify_player(game, pid, text):
     if not bot:
         return
     try:
-        await bot.send_message(int(pid), text[:3500])
+        await bot.send_message(int(pid), str(text)[:3500])
     except Exception:
         log.exception("notify player %s", pid)
 
 
 async def handle_pshop_text(game, pid, text, reply, ik, _set_pending, _clear_pending, _get_pending, message=None):
-    """Return True if consumed."""
     st = await _get_pending(game, pid)
     if not st:
         return False
     kind = st.get("kind")
-    shop = game.paid_shop
+    shop = await _ensure_shop(game)
     if kind == "pshop_cty_name":
         name = (text or "").strip()
         if not (1 <= len(name) <= 16):
@@ -412,7 +488,6 @@ async def handle_pshop_photo(game, pid, message, reply, ik, _set_pending, _clear
     if not st or st.get("kind") != "pshop_receipt":
         return False
     oid = int(st.get("order_id") or 0)
-    # extract file_id
     file_id = None
     photos = message.get("photo") if isinstance(message, dict) else getattr(message, "photo", None)
     if photos:
@@ -427,7 +502,7 @@ async def handle_pshop_photo(game, pid, message, reply, ik, _set_pending, _clear
     if not file_id:
         await reply(message, "عکس رسید معتبر نیست. دوباره ارسال کنید.")
         return True
-    shop = game.paid_shop
+    shop = await _ensure_shop(game)
     try:
         order = await shop.mark_awaiting_review(oid, pid, receipt_file_id=str(file_id))
         await _clear_pending(game, pid)

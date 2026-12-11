@@ -258,26 +258,37 @@ class PaidShopService:
         unit_price: int,
         meta: dict | None = None,
     ) -> None:
+        import json as _json
         meta = meta or {}
-        await self.db.execute(
-            """
-            INSERT INTO ng_paid_cart (player_id, product_code, qty, meta_json, unit_price_toman, updated_at)
-            VALUES ($1,$2,$3,$4,$5,$6)
-            ON CONFLICT (player_id, product_code) DO UPDATE SET
-              qty=EXCLUDED.qty,
-              meta_json=EXCLUDED.meta_json,
-              unit_price_toman=EXCLUDED.unit_price_toman,
-              updated_at=EXCLUDED.updated_at
-            """,
-            (
-                int(pid),
-                product_code,
-                float(qty),
-                json.dumps(meta, ensure_ascii=False),
-                int(unit_price),
-                _now_iso(),
-            ),
-        )
+        meta_s = _json.dumps(meta, ensure_ascii=False)
+        now = _now_iso()
+        # Prefer upsert; fall back to delete+insert for older SQLite
+        try:
+            await self.db.execute(
+                """
+                INSERT INTO ng_paid_cart (player_id, product_code, qty, meta_json, unit_price_toman, updated_at)
+                VALUES ($1,$2,$3,$4,$5,$6)
+                ON CONFLICT (player_id, product_code) DO UPDATE SET
+                  qty=EXCLUDED.qty,
+                  meta_json=EXCLUDED.meta_json,
+                  unit_price_toman=EXCLUDED.unit_price_toman,
+                  updated_at=EXCLUDED.updated_at
+                """,
+                (int(pid), product_code, float(qty), meta_s, int(unit_price), now),
+            )
+        except Exception:
+            log.exception("cart_set upsert failed; fallback")
+            await self.db.execute(
+                "DELETE FROM ng_paid_cart WHERE player_id=$1 AND product_code=$2",
+                (int(pid), product_code),
+            )
+            await self.db.execute(
+                """
+                INSERT INTO ng_paid_cart (player_id, product_code, qty, meta_json, unit_price_toman, updated_at)
+                VALUES ($1,$2,$3,$4,$5,$6)
+                """,
+                (int(pid), product_code, float(qty), meta_s, int(unit_price), now),
+            )
 
     async def add_treasury(self, pid: int, amount: int) -> str:
         amount = int(amount)
@@ -289,8 +300,6 @@ class PaidShopService:
             raise PaidShopError("خزانه باید مضرب ۱ میلیون باشد.")
         units = amount // TREASURY_UNIT
         price = units * TREASURY_TOMAN_PER_UNIT
-        await self.cart_set(pid, PRODUCT_TREASURY, float(amount), price // units if units else price, {"amount": amount})
-        # store qty as amount, unit_price as toman per 1 treasury unit... simpler: qty=units, unit=2000
         await self.cart_set(pid, PRODUCT_TREASURY, float(units), TREASURY_TOMAN_PER_UNIT, {"amount": amount})
         return f"✅ {amount:,} خزانه ({price:,} تومان) به سبد اضافه شد."
 
@@ -339,7 +348,7 @@ class PaidShopService:
     def format_cart(self, items: list[dict]) -> str:
         if not items:
             return "🛒 سبد خرید خالی است."
-        lines = ["🛒 *سبد خرید پولی*", ""]
+        lines = ["🛒 سبد خرید پولی", ""]
         labels = {
             PRODUCT_TREASURY: "💰 خزانه",
             PRODUCT_HP2000: "❤️ ظرفیت جون ۲۰۰۰",
@@ -365,7 +374,7 @@ class PaidShopService:
                 lines.append(f"• {label} — {it['line_total']:,} تومان")
         total = self.cart_total(items)
         lines.append("")
-        lines.append(f"💵 جمع کل: *{total:,}* تومان")
+        lines.append(f"💵 جمع کل: {total:,} تومان")
         return "\n".join(lines)
 
     async def create_order(self, pid: int, payment_method: str) -> dict:
@@ -656,7 +665,7 @@ class PaidShopService:
         mins = refund_window_minutes(total)
         lines = [
             f"🧾 سفارش #{order.get('id')}",
-            f"مبلغ قابل پرداخت: *{total:,}* تومان",
+            f"مبلغ قابل پرداخت: {total:,} تومان",
             f"مهلت پیگیری بازگشت وجه (در صورت عدم استفاده): {mins} دقیقه",
             "",
         ]
