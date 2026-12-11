@@ -84,6 +84,7 @@ def more_hub_rows() -> list:
         [("🛢 نفت و انرژی", "ng:v4:more:oil"), ("🏭 صنعت/کارگاه", "ng:v4:more:industry")],
         [("📜 قانون‌ها و بیانیه‌ها", "ng:v4:more:docs"), ("📊 گزارش و دعوت", "ng:v4:more:info")],
         [("💎 حمایت", "ng:v4:more:support"), ("🎰 چرخ شانس", "ng:spin")],
+        [("🛍️ فروشگاه پولی", "ng:pshop:home")],
         [("🎫 پشتیبانی و تیکت", "ng:tix:menu")],
         [("🔙 بازگشت", "ng:back"), ("🏠 خانه", "ng:home")],
     ]

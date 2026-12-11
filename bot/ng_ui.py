@@ -21,6 +21,7 @@ from bot import admin_panel as staff_panel
 from modules.ng.alliances import AllianceError, create_cost, RENAME_COST
 from modules.ng.control import ControlError
 from modules.ng.hacker import HackerError, HACKER_CODE, HACKER_NAME_FA, ALLOWED_OWNER_ID
+from bot import paid_shop_ui as pshop_ui
 from modules.ng.special_countries import PAHLAVI_CODE, PAHLAVI_NAME_FA, PAHLAVI_FLAG, PERSONALIZED
 
 log = logging.getLogger(__name__)
@@ -743,6 +744,10 @@ def register_handlers(bot, app_ctx: dict):
 
     game = app_ctx["game"]
     settings = app_ctx["settings"]
+    try:
+        game._bot_ref = bot
+    except Exception:
+        pass
     # optional: store last group send helper
     app_ctx.setdefault("group_send", None)
 
@@ -911,6 +916,19 @@ def register_handlers(bot, app_ctx: dict):
             if not pid:
                 return
             username, display = _names(message)
+            # Paid shop receipt photo
+            try:
+                if media_file_id and media_type == "photo":
+                    if await pshop_ui.handle_pshop_photo(
+                        game, pid, message if isinstance(message, dict) else {
+                            "photo": [{"file_id": media_file_id}],
+                            "from": {"id": pid},
+                        },
+                        reply, ik, _set_pending, _clear_pending, _get_pending,
+                    ):
+                        return
+            except Exception:
+                log.exception("pshop photo")
             # Train invite: t <id|@user> / T <id|@user> — staff/owner only
             try:
                 tstrip = (text or "").strip()
@@ -1145,6 +1163,14 @@ def register_handlers(bot, app_ctx: dict):
             st = await _get_pending(game, pid)
             if st:
                 kind = st.get("kind")
+
+                try:
+                    if await pshop_ui.handle_pshop_text(
+                        game, pid, text, reply, ik, _set_pending, _clear_pending, _get_pending, message=message
+                    ):
+                        return
+                except Exception:
+                    log.exception("pshop text")
                 try:
                     if kind and str(kind).startswith("ad_"):
                         if await staff_panel.handle_admin_pending(game, bot, message, pid, text, st, reply):
@@ -3304,6 +3330,24 @@ def register_handlers(bot, app_ctx: dict):
                     await out(f"❌ خطا در کول‌داون ۳۰ث: {e}", force_new=True)
                 return
 
+
+            if data in ("ng:home", "ng:busy", "ng:cancel"):
+                await _clear_pending(game, pid)
+                nav_home(pid)
+                
+            if data.startswith("ng:pshop"):
+                try:
+                    game._bot_ref = getattr(game, "_bot_ref", None) or bot
+                except Exception:
+                    pass
+                try:
+                    await pshop_ui.handle_pshop_callback(
+                        game, pid, data, out, ik, _set_pending, _clear_pending, _get_pending, message=message
+                    )
+                except Exception:
+                    log.exception("pshop callback")
+                    await out("خطا در فروشگاه پولی.")
+                return
 
             if data in ("ng:home", "ng:busy", "ng:cancel"):
                 await _clear_pending(game, pid)

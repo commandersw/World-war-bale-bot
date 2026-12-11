@@ -19,6 +19,7 @@ from modules.ng.alliance_groups import AllianceGroupPool, AllianceGroupError
 from modules.ng.control import ControlService, ControlError
 from modules.ng.donations import DonationService, DonationError
 from modules.ng.hacker import HackerService, HackerError, HACKER_CODE, ALLOWED_OWNER_ID
+from modules.ng.paid_shop import PaidShopService
 from modules.ng import special_countries as special
 from modules.ng.special_countries import PAHLAVI_CODE, PAHLAVI_ALLOWED_PID, PERSONALIZED
 
@@ -75,6 +76,7 @@ class Game:
         self.control = ControlService(self)
         self.donations = DonationService(self)
         self.hacker = HackerService(self)
+        self.paid_shop = PaidShopService(self.db, game=self)
 
     # ---------- bootstrap ----------
     async def bootstrap(self) -> None:
@@ -735,6 +737,10 @@ class Game:
         if not await self.is_staff_or_owner(int(admin_id)):
             raise GameError("فقط ادمین‌ها/استاف می‌توانند درخواست آموزش بفرستند.")
         await self.ensure_train_schema()
+        try:
+            await self.paid_shop.ensure_schema()
+        except Exception:
+            log.exception("paid_shop ensure_schema")
         pl = await self.resolve_player_ref(player_token)
         if not pl:
             raise GameError("بازیکن یافت نشد. ایدی عددی یا @یوزرنیم را درست وارد کنید.")
