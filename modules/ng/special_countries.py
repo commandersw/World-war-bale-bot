@@ -14,7 +14,15 @@ PAHLAVI_FLAG = "🦁"
 PAHLAVI_ALLOWED_PID = 1775019829
 PAHLAVI_ENTITY = "special"  # shown in personalized section; behaves like a normal country
 
-# registry for future personalized countries
+# Achaemenid Empire — copy of Pahlavi-style special country for one player
+ACHAEMENID_CODE = "ACH"
+ACHAEMENID_NAME_FA = "هخامنشیان"
+ACHAEMENID_NAME_EN = "Achaemenid Empire"
+ACHAEMENID_FLAG = "🇮🇷"
+ACHAEMENID_ALLOWED_PID = 678389639
+ACHAEMENID_ENTITY = "special"
+
+# registry for personalized countries
 PERSONALIZED: dict[str, dict[str, Any]] = {
     PAHLAVI_CODE: {
         "code": PAHLAVI_CODE,
@@ -26,6 +34,20 @@ PERSONALIZED: dict[str, dict[str, Any]] = {
         "capital_fa": "تهران",
         "leader_fa": "محمدرضا پهلوی",
         "leader_title_fa": "شاه",
+        "currency_code": "IRR",
+        "currency_name_fa": "تومان",
+        "npt": 1,
+    },
+    ACHAEMENID_CODE: {
+        "code": ACHAEMENID_CODE,
+        "name_fa": ACHAEMENID_NAME_FA,
+        "name_en": ACHAEMENID_NAME_EN,
+        "flag": ACHAEMENID_FLAG,
+        "allowed_pid": ACHAEMENID_ALLOWED_PID,
+        "entity_type": ACHAEMENID_ENTITY,
+        "capital_fa": "پاسارگاد",
+        "leader_fa": "کوروش کبیر",
+        "leader_title_fa": "شاهنشاه",
         "currency_code": "IRR",
         "currency_name_fa": "تومان",
         "npt": 1,
