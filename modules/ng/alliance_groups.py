@@ -699,42 +699,6 @@ class AllianceGroupPool:
             )
 
     async def membership_gate(self, pid: int, alliance: dict, bot=None) -> str | None:
-        """None if allowed; otherwise Persian message with invite."""
-        chat_id = alliance.get("group_chat_id")
-        if not chat_id:
-            return None
-        bot = self.bot(bot)
-        if not bot or not hasattr(self.g, "check_chat_membership"):
-            return None
-        try:
-            ok, _reason = await self.g.check_chat_membership(bot, int(pid), chat_id)
-        except Exception:
-            log.exception("membership_gate")
-            ok = False
-        if ok:
-            return None
-        link = (alliance.get("group_invite_link") or "").strip()
-        if not link and alliance.get("group_pool_id"):
-            prow = await self.db.fetchrow(
-                "SELECT invite_link FROM ng_alliance_pool_groups WHERE id=$1",
-                (int(alliance["group_pool_id"]),),
-            )
-            link = ((prow or {}).get("invite_link") or "").strip()
-        if not link and bot:
-            try:
-                link = await self._invite(bot, chat_id)
-                await self.db.execute(
-                    "UPDATE ng_alliances SET group_invite_link=$1 WHERE id=$2",
-                    (link, int(alliance["id"])),
-                )
-            except Exception:
-                log.exception("refresh invite gate")
-        msg = (
-            "⚠️ برای دسترسی به پنل اتحاد، ابتدا باید عضو گروه رسمی اتحاد خود شوید."
-            + chr(10)
-            + chr(10)
-            + "پس از عضویت، دوباره روی دکمه اتحاد من بزنید."
-        )
-        if link:
-            msg += chr(10) + chr(10) + "لینک گروه:" + chr(10) + link
-        return msg
+        """Group membership no longer required — alliances are in-game only."""
+        return None
+

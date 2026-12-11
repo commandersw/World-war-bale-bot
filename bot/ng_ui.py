@@ -903,7 +903,7 @@ def register_handlers(bot, app_ctx: dict):
                 pass
             # Auto-detect reserved alliance groups named "c." when bot is admin
             try:
-                await game.alliance_groups.try_auto_from_message(bot, message)
+                pass  # reserved alliance groups disabled
             except Exception:
                 log.exception("auto pool register")
             text = _text(message)
@@ -1226,17 +1226,29 @@ def register_handlers(bot, app_ctx: dict):
                     if len(name) < 3:
                         await reply(
                             message,
-                            "نام اتحاد حداقل ۳ حرف باشد.\nدوباره بنویسید:",
+                            "نام اتحاد حداقل ۳ حرف باشد." + chr(10) + "دوباره بنویسید:",
                             ik([cancel_row()]),
                         )
                         return
+                    from modules.ng.alliances import BASE_MEMBER_SLOTS, BASE_TREASURY_CAP, create_cost
                     st["name"] = name
-                    st["kind"] = "ally_members"
+                    st["max_members"] = int(BASE_MEMBER_SLOTS)
+                    st["treasury_cap"] = float(BASE_TREASURY_CAP)
+                    st["kind"] = "ally_confirm"
                     _pending[pid] = dict(st)
+                    cost = create_cost(st["max_members"], st["treasury_cap"])
                     await reply(
                         message,
-                        f"نام: {name}\n\nظرفیت اعضا را وارد کنید (عدد بین ۲ تا ۲۰):",
-                        ik([cancel_row()]),
+                        (
+                            "🏗 تأیید ساخت اتحاد" + chr(10) + chr(10)
+                            + f"نام: {name}" + chr(10)
+                            + f"ظرفیت پیش‌فرض: {st['max_members']}" + chr(10)
+                            + f"سقف خزانه: {int(st['treasury_cap']):,}" + chr(10)
+                            + f"هزینه: {cost:,}" + chr(10) + chr(10)
+                            + "بدون گروه پیام‌رسان — فقط داخل بازی." + chr(10)
+                            + "اگر درست است تأیید کنید:"
+                        ),
+                        ik([[("✅ تأیید و ساخت اتحاد", "ng:acreateyes")], cancel_row()]),
                     )
                     return
                 elif kind == "ally_members":
@@ -2766,7 +2778,7 @@ def register_handlers(bot, app_ctx: dict):
                     a = await game.alliances.get(mem["alliance_id"])
                     if a:
                         try:
-                            gate = await game.alliance_groups.membership_gate(pid, a, bot=bot)
+                            gate = None  # group membership disabled; in-game alliances only
                         except Exception:
                             log.exception("ally gate")
                             gate = None
@@ -3771,7 +3783,7 @@ def register_handlers(bot, app_ctx: dict):
                     a = await game.alliances.get(aid)
                     link = (a or {}).get("group_invite_link") or ""
                     if link:
-                        msg = str(msg) + chr(10) + chr(10) + "⚠️ عضویت در گروه اتحاد اجباری است:" + chr(10) + str(link)
+                        msg = str(msg) + chr(10) + chr(10) + "ℹ️ اتحاد در سیستم داخلی بازی ثبت شد." + chr(10) + str(link)
                     await out(msg)
                 except (AllianceError, GameError) as e:
                     await out(f"❌ {e}")
@@ -4620,7 +4632,7 @@ def register_handlers(bot, app_ctx: dict):
                     a = await game.alliances.get(mem["alliance_id"])
                     if a:
                         try:
-                            gate = await game.alliance_groups.membership_gate(pid, a, bot=bot)
+                            gate = None  # group membership disabled; in-game alliances only
                         except Exception:
                             log.exception("ally gate cb")
                             gate = None
