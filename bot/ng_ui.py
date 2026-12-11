@@ -3689,7 +3689,87 @@ def register_handlers(bot, app_ctx: dict):
                     await _clear_pending(game, pid)
                     await out("هنوز کشوری نداری — از «🗺 انتخاب کشور» شروع کن.", main_kb(owner))
                     return
-                # Double-tap / late callback after success: already in alliance
+
+                async def _notify_alliance_result(text: str) -> None:
+                    """Always surface create result: answer callback + edit/reply/send."""
+                    body = str(text)[:3500]
+                    kb = ik([[("🤝 اتحاد من", "ng:amy")], [("🏠 خانه", "ng:home")]])
+                    try:
+                        ans = getattr(cq, "answer", None)
+                        if callable(ans):
+                            r = ans(text="انجام شد", show_alert=False)
+                            if hasattr(r, "__await__"):
+                                await r
+                    except Exception:
+                        try:
+                            ans = getattr(cq, "answer", None)
+                            if callable(ans):
+                                r = ans()
+                                if hasattr(r, "__await__"):
+                                    await r
+                        except Exception:
+                            pass
+                    sent = False
+                    if msg is not None:
+                        for attr in ("edit_text", "edit", "edit_message_text"):
+                            fn = getattr(msg, attr, None)
+                            if not callable(fn):
+                                continue
+                            try:
+                                await fn(body, components=kb)
+                                sent = True
+                                break
+                            except TypeError:
+                                try:
+                                    await fn(body)
+                                    sent = True
+                                    break
+                                except Exception:
+                                    pass
+                            except Exception:
+                                log.debug("ally notify %s failed", attr, exc_info=True)
+                        if not sent:
+                            try:
+                                await msg.reply(body, components=kb)
+                                sent = True
+                            except TypeError:
+                                try:
+                                    await msg.reply(body)
+                                    sent = True
+                                except Exception:
+                                    log.exception("ally notify reply")
+                            except Exception:
+                                log.exception("ally notify reply")
+                    if not sent:
+                        chat_id = None
+                        try:
+                            chat = getattr(msg, "chat", None) if msg is not None else None
+                            chat_id = getattr(chat, "id", None) or getattr(chat, "chat_id", None)
+                        except Exception:
+                            chat_id = None
+                        for target in (chat_id, pid):
+                            if target is None:
+                                continue
+                            try:
+                                await bot.send_message(target, body, components=kb)
+                                sent = True
+                                break
+                            except TypeError:
+                                try:
+                                    await bot.send_message(target, body)
+                                    sent = True
+                                    break
+                                except Exception:
+                                    continue
+                            except Exception:
+                                log.exception("ally notify send to %s", target)
+                    if not sent:
+                        try:
+                            await out(body, kb, force_new=True)
+                        except Exception:
+                            log.exception("ally notify out fallback")
+
+                # Already in alliance (double-tap after success)
                 try:
                     mem_now = await game.alliances.member_of(code)
                 except Exception:
@@ -3697,15 +3777,17 @@ def register_handlers(bot, app_ctx: dict):
                 if mem_now:
                     await _clear_pending(game, pid)
                     a = await game.alliances.get(mem_now["alliance_id"])
-                    link = ((a or {}).get("group_invite_link") or "").strip()
-                    msg = "✅ اتحاد شما فعال است."
+                    msg_txt = "✅ اتحاد شما فعال است."
                     if a:
-                        msg += chr(10) + "نام: " + str(a.get("name") or "")
-                    if link:
-                        msg += chr(10) + chr(10) + "لینک گروه:" + chr(10) + link
-                    await out(msg, main_kb(owner), force_new=True)
+                        msg_txt += chr(10) + "نام: " + str(a.get("name") or "")
+                    await _notify_alliance_result(msg_txt)
                     return
                 st = dict(_pending.get(pid) or {})
+                if not st:
+                    try:
+                        st = dict(await _get_pending(game, pid) or {})
+                    except Exception:
+                        st = {}
                 if not st:
                     for k in list(_pending.keys()):
                         try:
@@ -3719,16 +3801,14 @@ def register_handlers(bot, app_ctx: dict):
                 tc_raw = st.get("treasury_cap")
                 if not name or mm_raw is None or tc_raw is None:
                     rows = [[("➕ ساخت اتحاد", "ng:acreate")], cancel_row()]
-                    await out(
+                    await _notify_alliance_result(
                         "❌ اطلاعات ساخت ناقص یا منقضی شده."
                         + chr(10)
-                        + "دوباره «➕ ساخت اتحاد» را بزنید.",
-                        ik(rows),
-                        force_new=True,
+                        + "دوباره «➕ ساخت اتحاد» را بزنید."
                     )
                     return
                 if int(pid) in _ALLY_CREATE_LOCK:
-                    await out("⏳ ساخت اتحاد در حال انجام است؛ لطفاً صبر کنید…", force_new=True)
+                    await _notify_alliance_result("⏳ ساخت اتحاد در حال انجام است؛ لطفاً صبر کنید…")
                     return
                 _ALLY_CREATE_LOCK.add(int(pid))
                 try:
@@ -3736,24 +3816,17 @@ def register_handlers(bot, app_ctx: dict):
                     tc = float(tc_raw or 100_000_000)
                     st["kind"] = "ally_confirm"
                     _pending[pid] = dict(st)
-                    msg = await game.alliances.create(pid, code, name, mm, tc, bot=bot)
+                    result = await game.alliances.create(pid, code, name, mm, tc, bot=bot)
                     await _clear_pending(game, pid)
-                    await out(msg, main_kb(owner), force_new=True)
+                    await _notify_alliance_result(result)
                 except (AllianceError, GameError) as e:
                     st["kind"] = "ally_confirm"
                     _pending[pid] = dict(st)
-                    rows = [
-                        [("✅ تلاش دوباره", "ng:acreateyes")],
-                        [("➕ شروع مجدد", "ng:acreate")],
-                        cancel_row(),
-                    ]
-                    await out("❌ ساخت انجام نشد:" + chr(10) + str(e), ik(rows), force_new=True)
+                    await _notify_alliance_result("❌ ساخت انجام نشد:" + chr(10) + str(e))
                 except Exception:
                     log.exception("alliance create")
-                    await out(
-                        "❌ خطای سیستمی ساخت اتحاد." + chr(10) + "دوباره تلاش کنید.",
-                        main_kb(owner),
-                        force_new=True,
+                    await _notify_alliance_result(
+                        "❌ خطای سیستمی ساخت اتحاد." + chr(10) + "دوباره تلاش کنید."
                     )
                 finally:
                     _ALLY_CREATE_LOCK.discard(int(pid))
