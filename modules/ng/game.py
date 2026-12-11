@@ -6370,29 +6370,58 @@ class Game:
         return None, "شناخته نشد"
 
     def parse_equipment_grant_text(self, text: str) -> tuple[list[tuple[str, float, str]], list[str]]:
-        """Parse multiline grant text -> ([(item_code, qty, label)], unknown_lines)."""
+        """Parse multiline grant text -> ([(item_code, qty, label)], unknown_lines).
+
+        Supported line forms:
+        - ``31 بمب‌افکن B-2`` / ``31x نام``
+        - ``بمب‌افکن B-2: 31`` / ``نام = 31`` / ``نام - 31``
+        - ``بمب‌افکن B-2 31`` (trailing pure number)
+        """
         import re
         lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
         ok, bad = [], []
+        merged: dict[str, tuple[float, str]] = {}
         for ln in lines:
             raw = ln.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
-            m = re.match(r"^\s*(\d+(?:[.,]\d+)?)\s*(?:تا|x|×)?\s*(.+)$", raw, re.I)
+            raw = raw.strip()
+            qty = None
+            name = None
+            # 1) qty first: 31 نام / 31x نام / 31 تا نام
+            m = re.match(r"^(\d+(?:[.,]\d+)?)\s*(?:تا|x|×)\s*(.+)$", raw, re.I)
+            if not m:
+                m = re.match(r"^(\d+(?:[.,]\d+)?)\s+(.+)$", raw)
             if m:
                 qty = float(m.group(1).replace(",", "."))
                 name = m.group(2).strip()
-            else:
+            if name is None:
+                # 2) name then separator then qty: نام: 31 / نام = 31 / نام ： 31
+                m2 = re.match(r"^(.+?)\s*[:：=\-]\s*(\d+(?:[.,]\d+)?)\s*$", raw)
+                if m2:
+                    name = m2.group(1).strip()
+                    qty = float(m2.group(2).replace(",", "."))
+            if name is None:
+                # 3) trailing pure number: نام 31 (name may contain digits like B-2)
+                m3 = re.match(r"^(.+?)\s+(\d+(?:[.,]\d+)?)\s*$", raw)
+                if m3:
+                    name = m3.group(1).strip()
+                    qty = float(m3.group(2).replace(",", "."))
+            if name is None:
                 qty = 1.0
                 name = raw
-            # strip leading "تا "
-            name = re.sub(r"^(تا\s+)", "", name.strip())
+            name = re.sub(r"^(تا\s+)", "", (name or "").strip())
+            # trailing separators left from partial parse
+            name = name.rstrip(" :：=-")
             code, label = self.resolve_equipment_name(name)
             if not code or code not in self._cat:
                 bad.append(ln)
                 continue
-            if qty <= 0 or qty > 100000:
+            if qty is None or qty <= 0 or qty > 10_000_000:
                 bad.append(ln + " (تعداد نامعتبر)")
                 continue
-            ok.append((code, qty, label))
+            prev_q, prev_l = merged.get(code, (0.0, label))
+            merged[code] = (prev_q + float(qty), prev_l or label)
+        for code, (qty, label) in merged.items():
+            ok.append((code, float(qty), label))
         return ok, bad
 
     async def admin_grant_equipment_text(self, actor: int, target_player_id: int, text: str) -> str:
