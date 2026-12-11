@@ -4121,6 +4121,26 @@ class Game:
 
 
 
+
+    async def assert_staff_perm(self, actor: int, perm: str, *, deny_msg: str = "مجاز نیستید") -> None:
+        """Allow primary/extra owners, or staff with the given admin-system permission."""
+        actor = int(actor)
+        try:
+            if self.is_owner(actor):
+                return
+        except Exception:
+            pass
+        try:
+            adm = getattr(self, "admin_sys", None)
+            if adm is None:
+                adm = AdminSystem(self.db, self)
+                self.admin_sys = adm
+            if await adm.check_perm(actor, perm):
+                return
+        except Exception:
+            log.exception("assert_staff_perm %s", perm)
+        raise GameError(deny_msg)
+
     async def get_player_cash(self, pid: int) -> float:
         try:
             await self.db.execute("ALTER TABLE ng_players ADD COLUMN cash REAL NOT NULL DEFAULT 0")
@@ -5546,13 +5566,12 @@ class Game:
         ])
 
     async def admin_give_all_players(self, actor: int, amount: float) -> str:
-        """Owner grants or deducts the same amount for every owned player country (not UN).
+        """Owner/staff (mass.money) grants or deducts the same amount for every owned player country (not UN).
 
         Positive amount → add to all.
         Negative amount (e.g. -10000) → deduct from all (capped at each country's balance).
         """
-        if not self.is_owner(actor):
-            raise GameError("مجاز نیستید")
+        await self.assert_staff_perm(actor, "mass.money")
         amount = float(amount)
         if amount == 0:
             raise GameError("مبلغ صفر نامعتبر است")
@@ -9276,8 +9295,7 @@ class Game:
 
     async def global_tax(self, actor: int, amount: float) -> dict:
         """Levy amount from all player countries that can pay; credit UN. Idempotent per call."""
-        if not self.is_owner(actor):
-            raise GameError("مجاز نیستید")
+        await self.assert_staff_perm(actor, "mass.tax")
         amount = float(amount)
         if amount <= 0:
             raise GameError("مبلغ نامعتبر")

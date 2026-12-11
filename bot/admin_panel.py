@@ -2317,18 +2317,21 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
             await reply(message, "❌ مجوز ندارید.")
             return True
         try:
-            rows = await game.db.fetch(
-                "SELECT country_code, treasury FROM ng_countries WHERE owner_player_id IS NOT NULL AND COALESCE(is_destroyed,0)=0"
-            )
-            n = 0
-            for r in rows or []:
-                await game.db.execute(
-                    "UPDATE ng_countries SET treasury=COALESCE(treasury,0)+$1 WHERE country_code=$2",
-                    (amt, r["country_code"]),
+            if hasattr(game, "admin_give_all_players"):
+                msg = await game.admin_give_all_players(pid, amt)
+            else:
+                rows = await game.db.fetch(
+                    "SELECT country_code, treasury FROM ng_countries WHERE owner_player_id IS NOT NULL AND COALESCE(is_destroyed,0)=0"
                 )
-                n += 1
+                n = 0
+                for r in rows or []:
+                    await game.db.execute(
+                        "UPDATE ng_countries SET treasury=COALESCE(treasury,0)+$1 WHERE country_code=$2",
+                        (amt, r["country_code"]),
+                    )
+                    n += 1
+                msg = f"✅ به {n} کشور هر کدام {int(amt):,} اضافه شد."
             await adm.log_action(pid, "mass_money", 0, str(amt))
-            msg = f"✅ به {n} کشور هر کدام {int(amt):,} اضافه شد."
         except Exception as e:
             msg = f"❌ {e}"
         await _clear_pending(game, pid)
