@@ -333,7 +333,13 @@ async def _notify_owner_order(game, order, out=None):
     from bot.ng_ui import ik
     for oid in oids:
         try:
-            await bot.send_message(oid, text[:3500], reply_markup=ik(kb_rows))
+            try:
+                await bot.send_message(oid, text[:3500], components=ik(kb_rows))
+            except TypeError:
+                try:
+                    await bot.send_message(oid, text[:3500], reply_markup=ik(kb_rows))
+                except Exception:
+                    await bot.send_message(oid, text[:3500])
             fid = order.get("receipt_file_id")
             if fid:
                 try:

@@ -3067,13 +3067,14 @@ def register_handlers(bot, app_ctx: dict):
                 pass
 
 
+
             # 30s menu timeout for interactive ng: menus
             try:
                 msg_to = getattr(cq, "message", None)
                 mid_to = None
                 if msg_to is not None:
                     mid_to = getattr(msg_to, "message_id", None) or getattr(msg_to, "id", None)
-                if data.startswith("ng:") and mid_to is not None and not data.startswith("ng:spin") and not data.startswith("ng:nukego"):
+                if data.startswith("ng:") and mid_to is not None and not data.startswith("ng:spin") and not data.startswith("ng:nukego") and not data.startswith("ng:pshop"):
                     key = (int(pid), int(mid_to))
                     if not MENU_SESSIONS.owned_by(pid, mid_to):
                         try:
@@ -3178,6 +3179,29 @@ def register_handlers(bot, app_ctx: dict):
                 except Exception:
                     log.exception("out.send_message failed")
 
+
+
+            # Paid toman shop (after out() exists; excluded from menu TTL)
+            if data.startswith("ng:pshop"):
+                try:
+                    game._bot_ref = getattr(game, "_bot_ref", None) or bot
+                except Exception:
+                    pass
+                try:
+                    msg_cq = getattr(cq, "message", None)
+                    await pshop_ui.handle_pshop_callback(
+                        game, pid, data, out, ik, _set_pending, _clear_pending, _get_pending, message=msg_cq
+                    )
+                except Exception:
+                    log.exception("pshop callback")
+                    try:
+                        await out(
+                            "خطا در فروشگاه پولی. دوباره از «بخش‌های بیشتر» وارد شوید.",
+                            ik([[("📂 بخش‌های بیشتر", "ng:v4:more:hub"), ("🏠 خانه", "ng:home")]]),
+                        )
+                    except Exception:
+                        pass
+                return
 
             if data == "ng:guide" or data.startswith("ng:guide:"):
                 if data == "ng:guide":
@@ -3335,19 +3359,6 @@ def register_handlers(bot, app_ctx: dict):
                 await _clear_pending(game, pid)
                 nav_home(pid)
                 
-            if data.startswith("ng:pshop"):
-                try:
-                    game._bot_ref = getattr(game, "_bot_ref", None) or bot
-                except Exception:
-                    pass
-                try:
-                    await pshop_ui.handle_pshop_callback(
-                        game, pid, data, out, ik, _set_pending, _clear_pending, _get_pending, message=message
-                    )
-                except Exception:
-                    log.exception("pshop callback")
-                    await out("خطا در فروشگاه پولی.")
-                return
 
             if data in ("ng:home", "ng:busy", "ng:cancel"):
                 await _clear_pending(game, pid)

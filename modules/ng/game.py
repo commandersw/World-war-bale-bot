@@ -1275,6 +1275,11 @@ class Game:
             except Exception:
                 log.exception("set base_daily_income on claim")
         await self.log_activity("claim", f"انتخاب کشور {await self.country_name_only(code)}", code, pid)
+        try:
+            if getattr(self, "paid_shop", None):
+                await self.paid_shop.apply_wallet_to_country(int(pid))
+        except Exception:
+            log.exception("apply paid wallet on claim")
         return await self.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (code,))
 
     # ---------- economy / shop ----------

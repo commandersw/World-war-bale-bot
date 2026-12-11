@@ -84,6 +84,16 @@ class PaidShopService:
             )
             """,
             """
+            CREATE TABLE IF NOT EXISTS ng_paid_wallet (
+                player_id BIGINT PRIMARY KEY,
+                treasury_credit REAL NOT NULL DEFAULT 0,
+                atom_credit REAL NOT NULL DEFAULT 0,
+                max_hp_target INTEGER NOT NULL DEFAULT 0,
+                pending_hp_fill INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT ''
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS ng_paid_country_queue (
                 id BIGSERIAL PRIMARY KEY,
                 order_id BIGINT NOT NULL,
@@ -126,6 +136,91 @@ class PaidShopService:
             (int(pid),),
         )
         return dict(row) if row else None
+
+
+    async def get_wallet(self, pid: int) -> dict:
+        row = await self.db.fetchrow("SELECT * FROM ng_paid_wallet WHERE player_id=$1", (int(pid),))
+        if not row:
+            return {"player_id": int(pid), "treasury_credit": 0.0, "atom_credit": 0.0, "max_hp_target": 0, "pending_hp_fill": 0}
+        return dict(row)
+
+    async def _wallet_add(self, pid: int, *, treasury=0.0, atoms=0.0, max_hp_target=0, hp_fill=0) -> None:
+        w = await self.get_wallet(pid)
+        tr = float(w.get("treasury_credit") or 0) + float(treasury or 0)
+        at = float(w.get("atom_credit") or 0) + float(atoms or 0)
+        mh = max(int(w.get("max_hp_target") or 0), int(max_hp_target or 0))
+        if mh > 2000:
+            mh = 2000
+        pf = int(w.get("pending_hp_fill") or 0) + int(hp_fill or 0)
+        await self.db.execute(
+            """
+            INSERT INTO ng_paid_wallet (player_id, treasury_credit, atom_credit, max_hp_target, pending_hp_fill, updated_at)
+            VALUES ($1,$2,$3,$4,$5,$6)
+            ON CONFLICT (player_id) DO UPDATE SET
+              treasury_credit=$2, atom_credit=$3, max_hp_target=$4, pending_hp_fill=$5, updated_at=$6
+            """,
+            (int(pid), tr, at, mh, pf, _now_iso()),
+        )
+
+    async def apply_wallet_to_country(self, pid: int) -> str:
+        c = await self.get_player_country(pid)
+        if not c:
+            return ""
+        w = await self.get_wallet(pid)
+        code = c["country_code"]
+        notes = []
+        tr = float(w.get("treasury_credit") or 0)
+        at = float(w.get("atom_credit") or 0)
+        mh = int(w.get("max_hp_target") or 0)
+        pf = int(w.get("pending_hp_fill") or 0)
+        if tr <= 0 and at <= 0 and mh <= 0 and pf <= 0:
+            return ""
+        if tr > 0:
+            await self.db.execute(
+                "UPDATE ng_countries SET treasury = COALESCE(treasury,0) + $1 WHERE country_code=$2",
+                (tr, code),
+            )
+            notes.append("treasury+" + str(int(tr)))
+        if mh >= 2000:
+            await self.db.execute("UPDATE ng_countries SET max_hp=2000 WHERE country_code=$1", (code,))
+            notes.append("max_hp=2000")
+        if pf > 0:
+            row = await self.db.fetchrow("SELECT max_hp FROM ng_countries WHERE country_code=$1", (code,))
+            max_hp = min(float(row["max_hp"]) if row else 1000, 2000)
+            await self.db.execute("UPDATE ng_countries SET hp=$1 WHERE country_code=$2", (max_hp, code))
+            notes.append("hp_filled")
+        if at > 0:
+            inv = await self.db.fetchrow(
+                "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code=$2",
+                (code, ATOM_ITEM_CODE),
+            )
+            have = float(inv["quantity"]) if inv else 0.0
+            if inv:
+                await self.db.execute(
+                    "UPDATE ng_inventory SET quantity=$1 WHERE country_code=$2 AND item_code=$3",
+                    (have + at, code, ATOM_ITEM_CODE),
+                )
+            else:
+                await self.db.execute(
+                    "INSERT INTO ng_inventory (country_code, item_code, quantity) VALUES ($1,$2,$3)",
+                    (code, ATOM_ITEM_CODE, float(at)),
+                )
+            notes.append("atoms+" + str(int(at)))
+        await self.db.execute(
+            """
+            INSERT INTO ng_paid_wallet (player_id, treasury_credit, atom_credit, max_hp_target, pending_hp_fill, updated_at)
+            VALUES ($1,0,0,0,0,$2)
+            ON CONFLICT (player_id) DO UPDATE SET
+              treasury_credit=0, atom_credit=0, max_hp_target=0, pending_hp_fill=0, updated_at=$2
+            """,
+            (int(pid), _now_iso()),
+        )
+        if self.game:
+            try:
+                await self.game.sync_cash_from_country(code)
+            except Exception:
+                pass
+        return ", ".join(notes)
 
     async def cart_list(self, pid: int) -> list[dict]:
         rows = await self.db.fetch(
@@ -201,22 +296,20 @@ class PaidShopService:
 
     async def add_hp2000(self, pid: int) -> str:
         c = await self.get_player_country(pid)
-        if not c:
-            raise PaidShopError("برای خرید ظرفیت جون باید کشور داشته باشید.")
-        max_hp = int(float(c.get("max_hp") or 1000))
-        if max_hp >= 2000:
-            raise PaidShopError("ظرفیت جون شما از قبل ۲۰۰۰ است؛ خرید ممکن نیست.")
+        if c:
+            max_hp = int(float(c.get("max_hp") or 1000))
+            if max_hp >= 2000:
+                raise PaidShopError("ظرفیت جون شما از قبل ۲۰۰۰ است؛ خرید ممکن نیست.")
         await self.cart_set(pid, PRODUCT_HP2000, 1, HP2000_PRICE, {})
         return f"✅ ارتقای ظرفیت جون به ۲۰۰۰ ({HP2000_PRICE:,} تومان) به سبد اضافه شد."
 
     async def add_hp_fill(self, pid: int) -> str:
         c = await self.get_player_country(pid)
-        if not c:
-            raise PaidShopError("برای پر کردن جون باید کشور داشته باشید.")
-        hp = float(c.get("hp") or 0)
-        max_hp = float(c.get("max_hp") or 1000) or 1000
-        if hp + 1e-6 >= max_hp:
-            raise PaidShopError("جون شما کامل است؛ خرید پر کردن ممکن نیست.")
+        if c:
+            hp = float(c.get("hp") or 0)
+            max_hp = float(c.get("max_hp") or 1000) or 1000
+            if hp + 1e-6 >= max_hp:
+                raise PaidShopError("جون شما کامل است؛ خرید پر کردن ممکن نیست.")
         await self.cart_set(pid, PRODUCT_HP_FILL, 1, HP_FILL_PRICE, {})
         return f"✅ پر کردن جون ({HP_FILL_PRICE:,} تومان) به سبد اضافه شد."
 
@@ -449,14 +542,11 @@ class PaidShopService:
         c = await self.get_player_country(pid)
         for it in items:
             code = it.get("product_code")
-            if code in (PRODUCT_TREASURY, PRODUCT_HP2000, PRODUCT_HP_FILL, PRODUCT_ATOM):
-                if not c:
-                    raise PaidShopError("بازیکن کشور ندارد؛ تحویل این سفارش ممکن نیست.")
-            if code == PRODUCT_HP2000:
+            if code == PRODUCT_HP2000 and c:
                 max_hp = int(float(c.get("max_hp") or 1000))
                 if max_hp >= 2000:
                     raise PaidShopError("ظرفیت جون بازیکن از قبل ۲۰۰۰ است؛ تأیید لغو شد.")
-            if code == PRODUCT_HP_FILL:
+            if code == PRODUCT_HP_FILL and c:
                 hp = float(c.get("hp") or 0)
                 max_hp = float(c.get("max_hp") or 1000) or 1000
                 if hp + 1e-6 >= max_hp:
@@ -473,71 +563,67 @@ class PaidShopService:
         for it in items:
             code = it.get("product_code")
             meta = it.get("meta") or {}
-            if code == PRODUCT_TREASURY and c:
+            if code == PRODUCT_TREASURY:
                 units = float(it.get("qty") or 0)
                 amount = int(meta.get("amount") or units * TREASURY_UNIT)
                 amount = max(0, min(amount, TREASURY_MAX))
-                await self.db.execute(
-                    "UPDATE ng_countries SET treasury = COALESCE(treasury,0) + $1 WHERE country_code=$2",
-                    (float(amount), c["country_code"]),
-                )
-                notes.append(f"• خزانه +{amount:,}")
-            elif code == PRODUCT_HP2000 and c:
-                await self.db.execute(
-                    """
-                    UPDATE ng_countries SET max_hp = CASE
-                      WHEN COALESCE(max_hp,1000) < 2000 THEN 2000
-                      WHEN COALESCE(max_hp,1000) > 2000 THEN 2000
-                      ELSE max_hp END
-                    WHERE country_code=$1
-                    """,
-                    (c["country_code"],),
-                )
-                # Cap max at 2000 hard
-                await self.db.execute(
-                    "UPDATE ng_countries SET max_hp=2000 WHERE country_code=$1 AND max_hp > 2000",
-                    (c["country_code"],),
-                )
-                notes.append("• ظرفیت جون → ۲۰۰۰")
-            elif code == PRODUCT_HP_FILL and c:
-                await self.db.execute(
-                    "UPDATE ng_countries SET hp = LEAST(COALESCE(max_hp,1000), COALESCE(max_hp,1000)) WHERE country_code=$1",
-                    (c["country_code"],),
-                )
-                # portable: set hp = max_hp
-                row = await self.db.fetchrow(
-                    "SELECT max_hp FROM ng_countries WHERE country_code=$1",
-                    (c["country_code"],),
-                )
-                mh = float(row["max_hp"]) if row else 1000
-                mh = min(mh, 2000)
-                await self.db.execute(
-                    "UPDATE ng_countries SET hp=$1, max_hp=LEAST(COALESCE(max_hp,1000),2000) WHERE country_code=$2",
-                    (mh, c["country_code"]),
-                )
-                notes.append("• جون پر شد")
-            elif code == PRODUCT_ATOM and c:
+                if c:
+                    await self.db.execute(
+                        "UPDATE ng_countries SET treasury = COALESCE(treasury,0) + $1 WHERE country_code=$2",
+                        (float(amount), c["country_code"]),
+                    )
+                    notes.append(f"• خزانه +{amount:,}")
+                else:
+                    await self._wallet_add(pid, treasury=float(amount))
+                    notes.append(f"• اعتبار خزانه +{amount:,} (با گرفتن کشور اعمال می‌شود)")
+            elif code == PRODUCT_HP2000:
+                if c:
+                    await self.db.execute(
+                        "UPDATE ng_countries SET max_hp=2000 WHERE country_code=$1",
+                        (c["country_code"],),
+                    )
+                    notes.append("• ظرفیت جون → ۲۰۰۰")
+                else:
+                    await self._wallet_add(pid, max_hp_target=2000)
+                    notes.append("• ارتقای جون ۲۰۰۰ در اعتبار (با گرفتن کشور)")
+            elif code == PRODUCT_HP_FILL:
+                if c:
+                    row = await self.db.fetchrow(
+                        "SELECT max_hp FROM ng_countries WHERE country_code=$1",
+                        (c["country_code"],),
+                    )
+                    mh = min(float(row["max_hp"]) if row else 1000, 2000)
+                    await self.db.execute(
+                        "UPDATE ng_countries SET hp=$1 WHERE country_code=$2",
+                        (mh, c["country_code"]),
+                    )
+                    notes.append("• جون پر شد")
+                else:
+                    await self._wallet_add(pid, hp_fill=1)
+                    notes.append("• پر کردن جون در اعتبار (با گرفتن کشور)")
+            elif code == PRODUCT_ATOM:
                 qty = int(float(it.get("qty") or 0))
                 if qty > 0:
-                    inv = await self.db.fetchrow(
-                        "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code=$2",
-                        (c["country_code"], ATOM_ITEM_CODE),
-                    )
-                    have = float(inv["quantity"]) if inv else 0.0
-                    if inv:
-                        await self.db.execute(
-                            "UPDATE ng_inventory SET quantity=$1 WHERE country_code=$2 AND item_code=$3",
-                            (have + qty, c["country_code"], ATOM_ITEM_CODE),
+                    if c:
+                        inv = await self.db.fetchrow(
+                            "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code=$2",
+                            (c["country_code"], ATOM_ITEM_CODE),
                         )
+                        have = float(inv["quantity"]) if inv else 0.0
+                        if inv:
+                            await self.db.execute(
+                                "UPDATE ng_inventory SET quantity=$1 WHERE country_code=$2 AND item_code=$3",
+                                (have + qty, c["country_code"], ATOM_ITEM_CODE),
+                            )
+                        else:
+                            await self.db.execute(
+                                "INSERT INTO ng_inventory (country_code, item_code, quantity) VALUES ($1,$2,$3)",
+                                (c["country_code"], ATOM_ITEM_CODE, float(qty)),
+                            )
+                        notes.append(f"• بمب اتم +{qty}")
                     else:
-                        await self.db.execute(
-                            """
-                            INSERT INTO ng_inventory (country_code, item_code, quantity)
-                            VALUES ($1,$2,$3)
-                            """,
-                            (c["country_code"], ATOM_ITEM_CODE, float(qty)),
-                        )
-                    notes.append(f"• بمب اتم +{qty}")
+                        await self._wallet_add(pid, atoms=float(qty))
+                        notes.append(f"• اعتبار اتم +{qty} (با گرفتن کشور)")
             elif code == PRODUCT_COUNTRY:
                 cn = (meta.get("country_name") or "")[:16]
                 ln = (meta.get("leader_name") or "")[:16]
@@ -549,13 +635,19 @@ class PaidShopService:
                     """,
                     (int(order_id), int(pid), cn, ln, _now_iso()),
                 )
-                notes.append(f"• کشور شخصی «{cn}» در صف ساخت دستی مالک ثبت شد (+۳ اتم و خزانه>۵۰۰M هنگام ساخت)")
-        # sync cash if game available
-        if self.game and c:
+                notes.append(f"• کشور شخصی «{cn}» در صف ساخت دستی مالک")
+        if c and self.game:
             try:
                 await self.game.sync_cash_from_country(c["country_code"])
             except Exception:
                 pass
+        if c:
+            try:
+                extra = await self.apply_wallet_to_country(pid)
+                if extra:
+                    notes.append(f"• اعتبار قبلی اعمال شد: {extra}")
+            except Exception:
+                log.exception("apply_wallet_to_country")
         return "\n".join(notes)
 
     def payment_text(self, order: dict) -> str:
