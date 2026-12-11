@@ -916,17 +916,25 @@ def register_handlers(bot, app_ctx: dict):
             if not pid:
                 return
             username, display = _names(message)
-            # Paid shop receipt photo
+            # Paid shop receipt photo (any image/file while waiting for receipt)
             try:
-                if media_file_id and media_type == "photo":
-                    if await pshop_ui.handle_pshop_photo(
-                        game, pid, message if isinstance(message, dict) else {
-                            "photo": [{"file_id": media_file_id}],
-                            "from": {"id": pid},
-                        },
-                        reply, ik, _set_pending, _clear_pending, _get_pending,
-                    ):
-                        return
+                st_rcpt = await _get_pending(game, pid)
+                if st_rcpt and st_rcpt.get("kind") == "pshop_receipt":
+                    fid = media_file_id
+                    # Accept photo / image document while pending receipt
+                    if fid or media_type in ("photo", "document", None):
+                        if await pshop_ui.handle_pshop_photo(
+                            game,
+                            pid,
+                            message,
+                            reply,
+                            ik,
+                            _set_pending,
+                            _clear_pending,
+                            _get_pending,
+                            file_id=str(fid) if fid else None,
+                        ):
+                            return
             except Exception:
                 log.exception("pshop photo")
             # Train invite: t <id|@user> / T <id|@user> — staff/owner only

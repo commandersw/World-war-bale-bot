@@ -22,6 +22,66 @@ from modules.ng.paid_shop import (
 
 log = logging.getLogger(__name__)
 
+async def _send_photo_to_chat(bot, chat_id: int, file_id: str, caption: str = "") -> bool:
+    """Send a real photo message using Bale InputFile(file_id). Never edit another message."""
+    if not bot or not file_id or not chat_id:
+        return False
+    caption = str(caption or "")[:1024]
+    try:
+        from bale import InputFile
+    except Exception:
+        InputFile = None
+    # Try several calling conventions used across bale versions
+    attempts = []
+    if InputFile is not None:
+        try:
+            photo = InputFile(str(file_id))
+        except Exception:
+            photo = str(file_id)
+        attempts.extend([
+            lambda: bot.send_photo(int(chat_id), photo, caption=caption),
+            lambda: bot.send_photo(chat_id=int(chat_id), photo=photo, caption=caption),
+            lambda: bot.send_photo(int(chat_id), photo=photo, caption=caption),
+        ])
+    attempts.extend([
+        lambda: bot.send_photo(int(chat_id), str(file_id), caption=caption),
+        lambda: bot.send_photo(int(chat_id), photo=str(file_id), caption=caption),
+    ])
+    last_err = None
+    for fn in attempts:
+        try:
+            await fn()
+            return True
+        except Exception as e:
+            last_err = e
+            continue
+    log.exception("send photo failed chat=%s err=%s", chat_id, last_err)
+    return False
+
+
+async def _send_text_to_chat(bot, chat_id: int, text: str, kb=None) -> bool:
+    if not bot or not chat_id:
+        return False
+    body = str(text)[:3500]
+    try:
+        if kb is not None:
+            try:
+                await bot.send_message(int(chat_id), body, components=kb)
+                return True
+            except TypeError:
+                pass
+            try:
+                await bot.send_message(int(chat_id), body, reply_markup=kb)
+                return True
+            except Exception:
+                pass
+        await bot.send_message(int(chat_id), body)
+        return True
+    except Exception:
+        log.exception("send text failed chat=%s", chat_id)
+        return False
+
+
 LABELS = {
     PRODUCT_TREASURY: "💰 خزانه",
     PRODUCT_HP2000: "❤️ ظرفیت جون ۲۰۰۰",
@@ -361,19 +421,22 @@ async def handle_pshop_callback(game, pid, data, out, ik, _set_pending, _clear_p
             await out(f"دلیل رد سفارش #{oid} را بنویسید:")
             return True
         if op == "rcpt":
+            # NEVER edit the owner order message — always send a NEW photo message.
             order = await shop.get_order(oid)
             fid = (order or {}).get("receipt_file_id")
+            bot = getattr(game, "_bot_ref", None)
             if not fid:
-                await out("رسیدی ثبت نشده است.")
-            else:
-                bot = getattr(game, "_bot_ref", None)
-                if bot:
-                    try:
-                        await bot.send_photo(pid, photo=fid, caption=f"رسید سفارش #{oid}")
-                    except Exception:
-                        await out(f"file_id رسید:\n{fid}")
-                else:
-                    await out(f"file_id رسید:\n{fid}")
+                await _send_text_to_chat(bot, pid, f"رسیدی برای سفارش #{oid} ثبت نشده است.")
+                return True
+            ok = await _send_photo_to_chat(
+                bot, pid, str(fid), caption=f"🖼 رسید واریزی سفارش #{oid}"
+            )
+            if not ok:
+                await _send_text_to_chat(
+                    bot,
+                    pid,
+                    f"❌ نتوانستم تصویر رسید سفارش #{oid} را ارسال کنم. ممکن است file_id منقضی شده باشد؛ از کاربر بخواهید دوباره رسید بفرستد.",
+                )
             return True
 
     await out(pshop_home_text(), ik(pshop_home_kb()))
@@ -422,10 +485,11 @@ async def _notify_owner_order(game, order):
                     await bot.send_message(oid, text[:3500])
             fid = order.get("receipt_file_id")
             if fid:
-                try:
-                    await bot.send_photo(oid, photo=fid, caption=f"رسید سفارش #{order['id']}")
-                except Exception:
-                    log.exception("send receipt photo to owner")
+                ok = await _send_photo_to_chat(
+                    bot, oid, str(fid), caption=f"🖼 رسید واریزی سفارش #{order['id']}"
+                )
+                if not ok:
+                    log.warning("could not send receipt photo to owner %s order %s", oid, order.get("id"))
         except Exception:
             log.exception("notify owner %s", oid)
 
@@ -483,35 +547,86 @@ async def handle_pshop_text(game, pid, text, reply, ik, _set_pending, _clear_pen
     return False
 
 
-async def handle_pshop_photo(game, pid, message, reply, ik, _set_pending, _clear_pending, _get_pending):
+async def handle_pshop_photo(game, pid, message, reply, ik, _set_pending, _clear_pending, _get_pending, file_id: str | None = None):
+    """Save receipt photo, notify owner, thank the user with a NEW message."""
     st = await _get_pending(game, pid)
     if not st or st.get("kind") != "pshop_receipt":
         return False
     oid = int(st.get("order_id") or 0)
-    file_id = None
-    photos = message.get("photo") if isinstance(message, dict) else getattr(message, "photo", None)
-    if photos:
-        if isinstance(photos, list) and photos:
-            last = photos[-1]
-            file_id = last.get("file_id") if isinstance(last, dict) else getattr(last, "file_id", None)
-        elif isinstance(photos, dict):
-            file_id = photos.get("file_id")
-    if not file_id and isinstance(message, dict):
-        doc = message.get("document") or {}
-        file_id = doc.get("file_id")
+    if not oid:
+        return False
+
     if not file_id:
-        await reply(message, "عکس رسید معتبر نیست. دوباره ارسال کنید.")
+        photos = None
+        if isinstance(message, dict):
+            photos = message.get("photo")
+        else:
+            photos = getattr(message, "photo", None) or getattr(message, "photos", None)
+        if photos:
+            if isinstance(photos, list) and photos:
+                last = photos[-1]
+                file_id = last.get("file_id") if isinstance(last, dict) else (
+                    getattr(last, "file_id", None) or getattr(last, "id", None)
+                )
+            elif isinstance(photos, dict):
+                file_id = photos.get("file_id") or photos.get("id")
+        if not file_id and isinstance(message, dict):
+            doc = message.get("document") or {}
+            file_id = doc.get("file_id")
+        if not file_id and message is not None and not isinstance(message, dict):
+            doc = getattr(message, "document", None)
+            if doc is not None:
+                file_id = getattr(doc, "file_id", None) or getattr(doc, "id", None)
+
+    bot = getattr(game, "_bot_ref", None)
+    if not file_id:
+        await _send_text_to_chat(bot, int(pid), "عکس رسید معتبر نیست. دوباره به‌صورت عکس ارسال کنید.")
         return True
+
     shop = await _ensure_shop(game)
     try:
-        order = await shop.mark_awaiting_review(oid, pid, receipt_file_id=str(file_id))
-        await _clear_pending(game, pid)
-        await _notify_owner_order(game, order)
-        await reply(
-            message,
-            f"✅ رسید ثبت شد. سفارش #{oid} برای بررسی مالک ارسال شد.",
-            ik(pshop_home_kb()),
-        )
+        order = await shop.mark_awaiting_review(int(oid), int(pid), receipt_file_id=str(file_id))
     except PaidShopError as e:
-        await reply(message, str(e))
+        await _send_text_to_chat(bot, int(pid), str(e))
+        return True
+    except Exception:
+        log.exception("mark_awaiting_review")
+        await _send_text_to_chat(bot, int(pid), "خطا در ثبت رسید. دوباره تلاش کنید.")
+        return True
+
+    await _clear_pending(game, pid)
+
+    try:
+        await _notify_owner_order(game, order)
+    except Exception:
+        log.exception("notify owner after receipt")
+
+    thanks = (
+        "درود دوست عزیز ❤️"
+        + chr(10) + chr(10)
+        + "از اعتماد شما به جنگ جهانی ممنونیم!"
+        + chr(10) + chr(10)
+        + "رسید پرداخت شما با موفقیت دریافت شد و درخواست خریدتان برای بررسی مالک ارسال شد."
+        + chr(10) + chr(10)
+        + "محصولات پس از تأیید مالک به حساب شما اضافه خواهند شد."
+        + chr(10) + chr(10)
+        + "لطفاً کمی صبور باشید؛ درخواست شما در حال بررسی است."
+        + chr(10) + chr(10)
+        + "از همراهی شما سپاسگزاریم ❤️"
+    )
+    kb = None
+    try:
+        kb = ik([[("متوجه شدم و بازگشت به منوی اصلی", "ng:home")]])
+    except Exception:
+        kb = None
+    # Prefer reply on original message; fall back to direct send (never silent)
+    sent = False
+    try:
+        if message is not None and not isinstance(message, dict) and hasattr(message, "reply"):
+            await reply(message, thanks, kb)
+            sent = True
+    except Exception:
+        log.exception("reply thanks failed")
+    if not sent:
+        await _send_text_to_chat(bot, int(pid), thanks, kb=kb)
     return True
