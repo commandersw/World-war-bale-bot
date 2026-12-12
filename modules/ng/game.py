@@ -21,6 +21,7 @@ from modules.ng.donations import DonationService, DonationError
 from modules.ng.hacker import HackerService, HackerError, HACKER_CODE, ALLOWED_OWNER_ID
 from modules.ng.paid_shop import PaidShopService
 from modules.ng import special_countries as special
+from modules.ng.channel_rewards import ChannelRewards
 from modules.ng.special_countries import PAHLAVI_CODE, PAHLAVI_ALLOWED_PID, PERSONALIZED
 
 log = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class Game:
         self.control = ControlService(self)
         self.donations = DonationService(self)
         self.hacker = HackerService(self)
+        self.channel_rewards = ChannelRewards(self)
         self.paid_shop = PaidShopService(self.db, game=self)
 
     # ---------- bootstrap ----------
@@ -193,6 +195,7 @@ class Game:
             log.exception("legendary ensure")
         try:
             await self.donations.ensure_tables()
+            await self.channel_rewards.ensure_schema()
             await self.hacker.ensure_tables()
             await self.hacker.ensure_seed_country()
             await special.ensure_personalized_countries(self.db)

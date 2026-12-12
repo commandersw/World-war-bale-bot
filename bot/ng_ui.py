@@ -1140,6 +1140,7 @@ def register_handlers(bot, app_ctx: dict):
                     [("☠️ هاردکور", "ng:ohardcore:status"), ("💸 کسر همگانی", "ng:omassdeduct")],
                     [("⚙️ ست درآمد", "ng:osetincome")],
                     [("💰 اقتصاد", "ng:o:hub:economy"), ("📦 تجهیزات", "ng:o:hub:inventory")],
+                    [("🎁 جایزه کانال", "ng:cgive:menu"), ("🎲 قرعه‌کشی", "ng:craft:menu")],
                     [("🕊 دیپلماسی", "ng:o:hub:diplo"), ("⚔️ جنگ", "ng:o:hub:wars")],
                     [("⚙️ تنظیمات", "ng:o:hub:settings"), ("📋 گزارش‌ها", "ng:o:hub:logs")],
                     [("🎫 تیکت‌ها", "ng:otix"), ("🔍 جستجوی بن", "ng:obansearch")],
@@ -1221,6 +1222,166 @@ def register_handlers(bot, app_ctx: dict):
                 if text in MENU_TEXTS or (text.startswith("/") and kind and kind.startswith("ally")):
                     await _clear_pending(game, pid)
                     # fall through to normal menu handling below
+
+                elif kind == "cgive_amount":
+                    raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+                    try:
+                        amt = float(raw.replace(",", "").replace("،", ""))
+                    except Exception:
+                        await reply(message, "عدد معتبر بفرستید.", ik([cancel_row()]))
+                        return
+                    gkind = (st.get("kind") or "money")
+                    if gkind == "atom":
+                        if amt != int(amt) or amt < 1 or amt > 10:
+                            await reply(message, "تعداد بمب اتم باید عدد صحیح بین ۱ تا ۱۰ باشد.", ik([cancel_row()]))
+                            return
+                    else:
+                        if amt != int(amt) or amt <= 0:
+                            await reply(message, "مقدار پول باید عدد صحیح مثبت باشد.", ik([cancel_row()]))
+                            return
+                    await _set_pending(game, pid, "cgive_capacity", kind=gkind, amount=int(amt))
+                    await reply(message, "تعداد نفرات دریافت‌کننده جایزه را مشخص کن:", ik([cancel_row()]))
+                    return
+                elif kind == "cgive_capacity":
+                    raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+                    try:
+                        cap = int(float(raw.replace(",", "").replace("،", "")))
+                    except Exception:
+                        await reply(message, "عدد صحیح مثبت بفرستید.", ik([cancel_row()]))
+                        return
+                    if cap < 1:
+                        await reply(message, "ظرفیت باید حداقل ۱ باشد.", ik([cancel_row()]))
+                        return
+                    from modules.ng.channel_rewards import ChannelRewardError
+                    gkind = st.get("kind") or "money"
+                    amount = float(st.get("amount") or 0)
+                    def _gkb(i):
+                        return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}", "success")]])
+                    try:
+                        row = await game.channel_rewards.create_giveaway(
+                            pid, gkind, amount, cap, bot=bot, kb_factory=_gkb
+                        )
+                        await _clear_pending(game, pid)
+                        await reply(
+                            message,
+                            f"✅ جایزه #{row.get('id')} در کانال منتشر شد." + chr(10)
+                            + f"ظرفیت: {cap}" + chr(10)
+                            + f"کانال: {row.get('channel_id')}",
+                            main_kb(owner),
+                        )
+                    except ChannelRewardError as e:
+                        await reply(
+                            message,
+                            f"❌ {e}" + chr(10) + chr(10)
+                            + "در صورت نیاز شناسه/لینک کانال را بفرستید یا از @wdknews مطمئن شوید ربات ادمین است.",
+                            ik([cancel_row()]),
+                        )
+                        await _set_pending(game, pid, "cgive_channel", kind=gkind, amount=int(amount), capacity=cap)
+                    except Exception as e:
+                        log.exception("create giveaway")
+                        await reply(message, f"❌ خطا: {e}", ik([cancel_row()]))
+                    return
+                elif kind == "cgive_channel":
+                    from modules.ng.channel_rewards import ChannelRewardError
+                    ch = (text or "").strip()
+                    gkind = st.get("kind") or "money"
+                    amount = float(st.get("amount") or 0)
+                    cap = int(st.get("capacity") or 0)
+                    def _gkb(i):
+                        return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}", "success")]])
+                    try:
+                        row = await game.channel_rewards.create_giveaway(
+                            pid, gkind, amount, cap, bot=bot, channel=ch, kb_factory=_gkb
+                        )
+                        await _clear_pending(game, pid)
+                        await reply(message, f"✅ جایزه #{row.get('id')} منتشر شد در {row.get('channel_id')}", main_kb(owner))
+                    except ChannelRewardError as e:
+                        await reply(message, f"❌ {e}" + chr(10) + "شناسه کانال را دوباره بفرستید:", ik([cancel_row()]))
+                    except Exception as e:
+                        log.exception("create giveaway ch")
+                        await reply(message, f"❌ {e}", ik([cancel_row()]))
+                    return
+                elif kind == "craft_capacity":
+                    raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+                    try:
+                        cap = int(float(raw.replace(",", "").replace("،", "")))
+                    except Exception:
+                        await reply(message, "عدد صحیح مثبت بفرستید.", ik([cancel_row()]))
+                        return
+                    if cap < 1:
+                        await reply(message, "حداقل ۱ نفر.", ik([cancel_row()]))
+                        return
+                    await _set_pending(game, pid, "craft_pick_kind", capacity=cap)
+                    await reply(
+                        message,
+                        "جایزه قرعه‌کشی را مشخص کن:",
+                        ik([
+                            [("💰 پول", "ng:craft:kind:money", "success")],
+                            [("💣 تجهیزات (بمب اتم)", "ng:craft:kind:atom", "success")],
+                            cancel_row(),
+                        ]),
+                    )
+                    return
+                elif kind == "craft_amount":
+                    raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+                    try:
+                        amt = float(raw.replace(",", "").replace("،", ""))
+                    except Exception:
+                        await reply(message, "عدد معتبر بفرستید.", ik([cancel_row()]))
+                        return
+                    if amt != int(amt) or amt <= 0:
+                        await reply(message, "مقدار باید عدد صحیح مثبت باشد.", ik([cancel_row()]))
+                        return
+                    from modules.ng.channel_rewards import ChannelRewardError
+                    rkind = st.get("kind") or "money"
+                    cap = int(st.get("capacity") or 0)
+                    def _rkb(i):
+                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}", "success")]])
+                    try:
+                        row = await game.channel_rewards.create_raffle(
+                            pid, rkind, float(int(amt)), cap, bot=bot, kb_factory=_rkb
+                        )
+                        await _clear_pending(game, pid)
+                        await reply(
+                            message,
+                            f"✅ قرعه‌کشی #{row.get('id')} منتشر شد." + chr(10)
+                            + f"ظرفیت: {cap} | کانال: {row.get('channel_id')}",
+                            main_kb(owner),
+                        )
+                    except ChannelRewardError as e:
+                        await reply(
+                            message,
+                            f"❌ {e}" + chr(10) + "شناسه/لینک کانال را بفرستید:",
+                            ik([cancel_row()]),
+                        )
+                        await _set_pending(
+                            game, pid, "craft_channel", kind=rkind, amount=int(amt), capacity=cap
+                        )
+                    except Exception as e:
+                        log.exception("create raffle")
+                        await reply(message, f"❌ {e}", ik([cancel_row()]))
+                    return
+                elif kind == "craft_channel":
+                    from modules.ng.channel_rewards import ChannelRewardError
+                    ch = (text or "").strip()
+                    rkind = st.get("kind") or "money"
+                    amount = float(st.get("amount") or 0)
+                    cap = int(st.get("capacity") or 0)
+                    def _rkb(i):
+                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}", "success")]])
+                    try:
+                        row = await game.channel_rewards.create_raffle(
+                            pid, rkind, amount, cap, bot=bot, channel=ch, kb_factory=_rkb
+                        )
+                        await _clear_pending(game, pid)
+                        await reply(message, f"✅ قرعه‌کشی #{row.get('id')} در {row.get('channel_id')}", main_kb(owner))
+                    except ChannelRewardError as e:
+                        await reply(message, f"❌ {e}" + chr(10) + "دوباره شناسه کانال:", ik([cancel_row()]))
+                    except Exception as e:
+                        log.exception("create raffle ch")
+                        await reply(message, f"❌ {e}", ik([cancel_row()]))
+                    return
+
                 elif kind == "ally_name":
                     name = text.strip()[:40]
                     if len(name) < 3:
@@ -3088,13 +3249,48 @@ def register_handlers(bot, app_ctx: dict):
 
 
 
+
+            # Channel giveaway / raffle callbacks (public channel buttons)
+            if data.startswith("ng:cgive:claim:") or data.startswith("ng:craft:join:"):
+                from modules.ng.channel_rewards import ChannelRewardError
+                try:
+                    if data.startswith("ng:cgive:claim:"):
+                        gid = int(data.split(":")[-1])
+                        def _gkb(i):
+                            return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}", "success")]])
+                        msg_txt = await game.channel_rewards.claim_giveaway(pid, gid, bot=bot, kb_factory=_gkb)
+                    else:
+                        rid = int(data.split(":")[-1])
+                        def _rkb(i):
+                            return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}", "success")]])
+                        msg_txt = await game.channel_rewards.join_raffle(pid, rid, bot=bot, kb_factory=_rkb)
+                    try:
+                        if hasattr(cq, "answer"):
+                            await cq.answer(text=str(msg_txt)[:180], show_alert=True)
+                    except Exception:
+                        pass
+                except ChannelRewardError as e:
+                    try:
+                        if hasattr(cq, "answer"):
+                            await cq.answer(text=str(e)[:180], show_alert=True)
+                    except Exception:
+                        pass
+                except Exception:
+                    log.exception("channel reward claim/join")
+                    try:
+                        if hasattr(cq, "answer"):
+                            await cq.answer(text="خطا در پردازش. بعداً تلاش کنید.", show_alert=True)
+                    except Exception:
+                        pass
+                return
+
             # 30s menu timeout for interactive ng: menus
             try:
                 msg_to = getattr(cq, "message", None)
                 mid_to = None
                 if msg_to is not None:
                     mid_to = getattr(msg_to, "message_id", None) or getattr(msg_to, "id", None)
-                if data.startswith("ng:") and mid_to is not None and not data.startswith("ng:spin") and not data.startswith("ng:nukego") and not data.startswith("ng:pshop"):
+                if data.startswith("ng:") and mid_to is not None and not data.startswith("ng:spin") and not data.startswith("ng:nukego") and not data.startswith("ng:pshop") and not data.startswith("ng:cgive") and not data.startswith("ng:craft"):
                     key = (int(pid), int(mid_to))
                     if not MENU_SESSIONS.owned_by(pid, mid_to):
                         try:
@@ -3199,6 +3395,128 @@ def register_handlers(bot, app_ctx: dict):
                 except Exception:
                     log.exception("out.send_message failed")
 
+
+
+
+            # --- Channel giveaway & raffle owner UI ---
+            if data in ("ng:cgive:menu", "ng:cgive") or (data.startswith("ng:cgive:") and not data.startswith("ng:cgive:claim:")):
+                if not owner:
+                    await out("❌ فقط مالک.")
+                    return
+                from modules.ng.channel_rewards import ChannelRewardError
+                if data in ("ng:cgive:menu", "ng:cgive"):
+                    await out(
+                        "🎁 گذاشتن جایزه در کانال" + chr(10) + chr(10) + "نوع جایزه را انتخاب کن:",
+                        ik([
+                            [("💣 تجهیزات (بمب اتم)", "ng:cgive:kind:atom", "success")],
+                            [("💰 پول", "ng:cgive:kind:money", "success")],
+                            back_row(),
+                        ]),
+                    )
+                    return
+                if data.startswith("ng:cgive:kind:"):
+                    kind = data.split(":")[-1]
+                    await _set_pending(game, pid, "cgive_amount", kind=kind)
+                    if kind == "atom":
+                        await out(
+                            "چند بمب اتم می‌خواهی به هر نفر جایزه بدهی؟" + chr(10) + "(عدد صحیح ۱ تا ۱۰)",
+                            ik([cancel_row()]),
+                        )
+                    else:
+                        await out(
+                            "مقدار خزانه‌ای که به هر نفر تعلق می‌گیرد را بفرست (عدد صحیح مثبت):",
+                            ik([cancel_row()]),
+                        )
+                    return
+
+            if data in ("ng:craft:menu", "ng:craft") or (data.startswith("ng:craft:") and not data.startswith("ng:craft:join:")):
+                if not owner:
+                    await out("❌ فقط مالک.")
+                    return
+                from modules.ng.channel_rewards import ChannelRewardError
+                if data in ("ng:craft:menu", "ng:craft"):
+                    await out(
+                        "🎲 قرعه‌کشی" + chr(10) + chr(10) + "گزینه را انتخاب کن:",
+                        ik([
+                            [("▶️ شروع قرعه‌کشی جدید", "ng:craft:new", "success")],
+                            [("📋 قرعه‌کشی‌های درحال اجرا", "ng:craft:list")],
+                            back_row(),
+                        ]),
+                    )
+                    return
+                if data == "ng:craft:new":
+                    await _set_pending(game, pid, "craft_capacity")
+                    await out("تعداد شرکت‌کنندگان را مشخص کن (عدد صحیح مثبت):", ik([cancel_row()]))
+                    return
+                if data == "ng:craft:list":
+                    rows = await game.channel_rewards.list_active_raffles()
+                    if not rows:
+                        await out("قرعه‌کشی فعالی نیست.", ik([[("🎲 منو قرعه‌کشی", "ng:craft:menu")], back_row()]))
+                        return
+                    kb = []
+                    lines = ["📋 قرعه‌کشی‌های فعال:", ""]
+                    for r in rows:
+                        rid = int(r["id"])
+                        prize = game.channel_rewards.prize_label(r.get("kind") or "", float(r.get("amount") or 0), r.get("item_code"))
+                        cap = int(r.get("capacity") or 0)
+                        rem = int(r.get("remaining") or 0)
+                        joined = cap - rem
+                        lines.append(f"#{rid} | {prize} | {joined}/{cap} | باقی {rem}")
+                        kb.append([(f"#{rid} مدیریت", f"ng:craft:view:{rid}")])
+                    kb.append([("🎲 منو", "ng:craft:menu")])
+                    kb.append(back_row())
+                    await out(chr(10).join(lines), ik(kb))
+                    return
+                if data.startswith("ng:craft:view:"):
+                    rid = int(data.split(":")[-1])
+                    r = await game.channel_rewards.get_raffle(rid)
+                    if not r:
+                        await out("یافت نشد.")
+                        return
+                    prize = game.channel_rewards.prize_label(r.get("kind") or "", float(r.get("amount") or 0), r.get("item_code"))
+                    cap = int(r.get("capacity") or 0)
+                    rem = int(r.get("remaining") or 0)
+                    joined = await game.channel_rewards.entry_count(rid)
+                    text = (
+                        f"🎲 قرعه‌کشی #{rid}" + chr(10)
+                        + f"جایزه: {prize}" + chr(10)
+                        + f"ظرفیت: {cap}" + chr(10)
+                        + f"شرکت‌کنندگان: {joined}" + chr(10)
+                        + f"باقی‌مانده: {rem}" + chr(10)
+                        + f"وضعیت: {r.get('status')}"
+                    )
+                    await out(text, ik([
+                        [("✅ اتمام قرعه‌کشی", f"ng:craft:finish:{rid}", "danger")],
+                        [("📋 لیست", "ng:craft:list"), ("🎲 منو", "ng:craft:menu")],
+                    ]))
+                    return
+                if data.startswith("ng:craft:finish:"):
+                    rid = int(data.split(":")[-1])
+                    def _rkb(i):
+                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}", "success")]])
+                    try:
+                        await out("⏳ در حال اتمام قرعه‌کشی و اعلام برنده…")
+                        result = await game.channel_rewards.finish_raffle(pid, rid, bot=bot, kb_factory=_rkb)
+                        await out(result, ik([[("📋 لیست", "ng:craft:list"), ("🎲 منو", "ng:craft:menu")]]))
+                    except ChannelRewardError as e:
+                        await out(f"❌ {e}")
+                    except Exception:
+                        log.exception("finish raffle")
+                        await out("❌ خطا در اتمام قرعه‌کشی")
+                    return
+                if data.startswith("ng:craft:kind:"):
+                    kind = data.split(":")[-1]
+                    st = await _get_pending(game, pid) or {}
+                    cap = st.get("capacity")
+                    if not cap:
+                        await out("ابتدا ظرفیت را مشخص کنید.", ik([[("🎲 منو", "ng:craft:menu")]]))
+                        return
+                    await _set_pending(game, pid, "craft_amount", kind=kind, capacity=int(cap))
+                    if kind == "atom":
+                        await out("تعداد بمب اتم جایزه را بفرست (عدد صحیح مثبت):", ik([cancel_row()]))
+                    else:
+                        await out("مقدار پول جایزه را بفرست (عدد صحیح مثبت):", ik([cancel_row()]))
+                    return
 
 
             # Paid toman shop (after out() exists; excluded from menu TTL)
