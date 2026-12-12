@@ -88,7 +88,6 @@ class ChannelRewards:
             try:
                 await self.db.execute(s)
             except Exception:
-                # SQLite fallback without BIGSERIAL
                 try:
                     s2 = s.replace("BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
                     s2 = s2.replace("BIGINT", "INTEGER")
@@ -116,7 +115,7 @@ class ChannelRewards:
             return (
                 f"🎁 جایزه {n} نفری توسط مدیریت\n\n"
                 f"جایزه: {prize} برای هر نفر!\n\n"
-                f"ظرفیت تمام شد."
+                f"❌ ظرفیت تمام شد."
             )
         return (
             f"🎁 جایزه {n} نفری توسط مدیریت شروع شد!\n\n"
@@ -149,19 +148,16 @@ class ChannelRewards:
         )
 
     async def resolve_channel(self, bot, raw: str | None = None) -> str:
-        """Return channel id/username usable by Bale API."""
         cand = (raw or DEFAULT_CHANNEL or "").strip()
         if not cand:
             raise ChannelRewardError("شناسه کانال خالی است.")
         if not cand.startswith("@") and not str(cand).lstrip("-").isdigit():
             if "ble.ir/" in cand or "bale.ai/" in cand:
-                # extract trailing username
                 part = cand.rstrip("/").split("/")[-1]
                 if part and not part.lstrip("-").isdigit():
                     cand = "@" + part.lstrip("@")
             else:
                 cand = "@" + cand.lstrip("@")
-        # best-effort get_chat
         if bot is not None:
             for lookup in (cand, cand.lstrip("@")):
                 for name in ("get_chat", "getChat"):
@@ -191,47 +187,6 @@ class ChannelRewards:
                         log.warning("resolve_channel %s: %s", lookup, e)
         return cand
 
-    async def _send_channel(self, bot, channel: str, text: str, kb=None):
-        if bot is None:
-            raise ChannelRewardError("ربات در دسترس نیست.")
-        fn = getattr(bot, "send_message", None)
-        if not callable(fn):
-            raise ChannelRewardError("ارسال پیام پشتیبانی نمی‌شود.")
-        try:
-            if kb is not None:
-                return await fn(channel, text[:3500], components=kb)
-            return await fn(channel, text[:3500])
-        except TypeError:
-            try:
-                return await fn(channel, text[:3500], reply_markup=kb)
-            except Exception as e:
-                raise ChannelRewardError(f"ارسال به کانال ناموفق: {e}") from e
-        except Exception as e:
-            raise ChannelRewardError(f"ارسال به کانال ناموفق: {e}") from e
-
-    async def _edit_channel(self, bot, channel: str, message_id: str, text: str, kb=None) -> bool:
-        if not bot or not channel or not message_id:
-            return False
-        for name in ("edit_message_text", "editMessageText"):
-            fn = getattr(bot, name, None)
-            if not callable(fn):
-                continue
-            try:
-                if kb is not None:
-                    await fn(chat_id=channel, message_id=int(message_id) if str(message_id).isdigit() else message_id, text=text[:3500], components=kb)
-                else:
-                    await fn(chat_id=channel, message_id=int(message_id) if str(message_id).isdigit() else message_id, text=text[:3500])
-                return True
-            except TypeError:
-                try:
-                    await fn(channel, message_id, text[:3500], components=kb)
-                    return True
-                except Exception:
-                    continue
-            except Exception as e:
-                log.warning("edit_channel %s: %s", name, e)
-        return False
-
     def _msg_id(self, msg) -> str | None:
         if msg is None:
             return None
@@ -248,8 +203,152 @@ class ChannelRewards:
         except Exception:
             return int(datetime.now(timezone.utc).timestamp())
 
+    async def _send_channel(self, bot, channel: str, text: str, kb=None):
+        if bot is None:
+            raise ChannelRewardError("ربات در دسترس نیست.")
+        fn = getattr(bot, "send_message", None)
+        if not callable(fn):
+            raise ChannelRewardError("ارسال پیام پشتیبانی نمی‌شود.")
+        body = str(text)[:3500]
+        try:
+            if kb is not None:
+                return await fn(channel, body, components=kb)
+            return await fn(channel, body)
+        except TypeError:
+            try:
+                return await fn(channel, body, reply_markup=kb)
+            except Exception as e:
+                raise ChannelRewardError(f"ارسال به کانال ناموفق: {e}") from e
+        except Exception as e:
+            raise ChannelRewardError(f"ارسال به کانال ناموفق: {e}") from e
+
+    async def _edit_channel(self, bot, channel: str, message_id: str, text: str, kb=None) -> bool:
+        """python-bale-bot uses bot.edit_message(chat_id, message_id, text, components=...)."""
+        if not bot or not channel or not message_id:
+            return False
+        body = str(text)[:3500]
+        mid = int(message_id) if str(message_id).isdigit() else message_id
+        fn = getattr(bot, "edit_message", None)
+        if callable(fn):
+            try:
+                if kb is not None:
+                    await fn(channel, mid, body, components=kb)
+                else:
+                    await fn(channel, mid, body)
+                return True
+            except TypeError:
+                try:
+                    await fn(chat_id=channel, message_id=mid, text=body, components=kb)
+                    return True
+                except Exception as e:
+                    log.warning("edit_message: %s", e)
+            except Exception as e:
+                log.warning("edit_message: %s", e)
+        return False
+
+    async def _delete_channel_message(self, bot, channel: str, message_id: str) -> bool:
+        if not bot or not channel or not message_id:
+            return False
+        mid = int(message_id) if str(message_id).isdigit() else message_id
+        fn = getattr(bot, "delete_message", None)
+        if not callable(fn):
+            return False
+        try:
+            await fn(channel, mid)
+            return True
+        except TypeError:
+            try:
+                await fn(chat_id=channel, message_id=mid)
+                return True
+            except Exception as e:
+                log.warning("delete_message: %s", e)
+        except Exception as e:
+            log.warning("delete_message: %s", e)
+        return False
+
+    async def refresh_channel_post(
+        self,
+        bot,
+        *,
+        channel: str,
+        message_id: str | None,
+        text: str,
+        kb=None,
+        table: str | None = None,
+        row_id: int | None = None,
+        source_message=None,
+    ) -> str | None:
+        """Priority: 1) Message.edit  2) bot.edit_message  3) delete + resend."""
+        body = str(text)[:3500]
+        ch = str(channel or "")
+        mid = str(message_id) if message_id not in (None, "") else None
+
+        # 1) source Message.edit
+        if source_message is not None:
+            edit_fn = getattr(source_message, "edit", None)
+            if callable(edit_fn):
+                try:
+                    if kb is not None:
+                        await edit_fn(body, components=kb)
+                    else:
+                        await edit_fn(body)
+                    return mid
+                except TypeError:
+                    try:
+                        await edit_fn(body)
+                        return mid
+                    except Exception as e:
+                        log.warning("message.edit: %s", e)
+                except Exception as e:
+                    log.warning("message.edit: %s", e)
+
+        # 2) bot.edit_message
+        if mid and await self._edit_channel(bot, ch, mid, body, kb):
+            return mid
+
+        # 3) delete + resend
+        if mid:
+            deleted = False
+            if source_message is not None and callable(getattr(source_message, "delete", None)):
+                try:
+                    await source_message.delete()
+                    deleted = True
+                except Exception:
+                    pass
+            if not deleted:
+                await self._delete_channel_message(bot, ch, mid)
+        try:
+            msg = await self._send_channel(bot, ch, body, kb)
+            new_mid = self._msg_id(msg)
+            if new_mid and table and row_id is not None:
+                try:
+                    await self.db.execute(
+                        f"UPDATE {table} SET message_id=$1 WHERE id=$2",
+                        (str(new_mid), int(row_id)),
+                    )
+                except Exception:
+                    log.exception("persist new message_id")
+            return new_mid or mid
+        except Exception:
+            log.exception("resend channel post")
+            return mid
+
+    async def notify_user_dm(self, bot, pid: int, text: str) -> bool:
+        """Always try private message so user sees a transaction result."""
+        if not bot or not pid:
+            return False
+        body = str(text)[:3500]
+        fn = getattr(bot, "send_message", None)
+        if not callable(fn):
+            return False
+        try:
+            await fn(int(pid), body)
+            return True
+        except Exception as e:
+            log.warning("notify_user_dm pid=%s: %s", pid, e)
+            return False
+
     async def _pay_player(self, pid: int, kind: str, amount: float, item_code: str | None, reason: str) -> None:
-        """Credit money to treasury or equipment to inventory so it is spendable in-game."""
         kind = (kind or "").lower()
         amount = float(amount)
         if amount <= 0:
@@ -276,28 +375,16 @@ class ChannelRewards:
                 raise ChannelRewardError(
                     "برای دریافت پول باید کشور فعال داشته باشید. اول از منوی ربات کشور بگیرید."
                 )
-            # Prefer Game.adjust_treasury (ledger + spendable balance)
             if hasattr(self.g, "adjust_treasury"):
                 await self.g.adjust_treasury(
                     code, amount, actor=0, reason=str(reason)[:120], allow_negative=False
                 )
             else:
-                row = await self.db.fetchrow(
-                    "SELECT treasury FROM ng_countries WHERE country_code=$1",
-                    (code,),
-                )
-                if not row:
-                    raise ChannelRewardError("کشور یافت نشد.")
                 await self.db.execute(
                     "UPDATE ng_countries SET treasury=COALESCE(treasury,0)+$1 WHERE country_code=$2",
                     (amount, code),
                 )
-            try:
-                await self.g.admin_log(0, "channel_reward_money", f"pid={pid} {code} +{amount} {reason}")
-            except Exception:
-                pass
             return
-        # equipment / atom — real inventory row used by shop/war systems
         item = (item_code or ATOM_ITEM or "nuke_bomb").strip()
         if not code:
             raise ChannelRewardError(
@@ -325,29 +412,19 @@ class ChannelRewards:
                 await self.g.recalc_income(code)
         except Exception:
             pass
-        try:
-            await self.g.admin_log(0, "channel_reward_item", f"pid={pid} {code} {item}+{amount} {reason}")
-        except Exception:
-            pass
 
     # ---- Giveaways ----
     async def create_giveaway(
-        self,
-        owner_pid: int,
-        kind: str,
-        amount: float,
-        capacity: int,
-        bot=None,
-        channel: str | None = None,
-        kb_factory=None,
+        self, owner_pid: int, kind: str, amount: float, capacity: int,
+        bot=None, channel: str | None = None, kb_factory=None,
     ) -> dict:
         if not self.g.is_owner(int(owner_pid)):
             raise ChannelRewardError("فقط مالک")
         kind = (kind or "").lower().strip()
-        if kind not in ("money", "atom", "equipment"):
-            raise ChannelRewardError("نوع جایزه نامعتبر است.")
         if kind == "equipment":
             kind = "atom"
+        if kind not in ("money", "atom"):
+            raise ChannelRewardError("نوع جایزه نامعتبر است.")
         amount = float(amount)
         capacity = int(capacity)
         if kind == "atom":
@@ -376,9 +453,7 @@ class ChannelRewards:
         )
         row = await self.db.fetchrow("SELECT * FROM ng_channel_giveaways WHERE id=$1", (gid,))
         text = self.giveaway_text(dict(row))
-        kb = None
-        if kb_factory:
-            kb = kb_factory(gid)
+        kb = kb_factory(gid) if kb_factory else None
         try:
             msg = await self._send_channel(bot, ch, text, kb)
             mid = self._msg_id(msg)
@@ -396,7 +471,7 @@ class ChannelRewards:
             raise
         return dict(row)
 
-    async def claim_giveaway(self, pid: int, giveaway_id: int, bot=None, kb_factory=None) -> str:
+    async def claim_giveaway(self, pid: int, giveaway_id: int, bot=None, kb_factory=None, source_message=None) -> str:
         await self.ensure_schema()
         pid = int(pid)
         gid = int(giveaway_id)
@@ -440,11 +515,9 @@ class ChannelRewards:
             amount = float(row.get("amount") or 0)
             item = row.get("item_code")
 
-        # Pay after reserved claim (spendable treasury / inventory)
         try:
             await self._pay_player(pid, kind, amount, item, reason=f"channel_giveaway:{gid}")
         except Exception as e:
-            # rollback claim + capacity so user can retry
             try:
                 await self.db.execute(
                     "DELETE FROM ng_channel_giveaway_claims WHERE giveaway_id=$1 AND player_id=$2",
@@ -453,9 +526,7 @@ class ChannelRewards:
                 await self.db.execute(
                     """
                     UPDATE ng_channel_giveaways
-                    SET remaining = remaining + 1,
-                        status = 'active',
-                        completed_at = NULL
+                    SET remaining = remaining + 1, status='active', completed_at=NULL
                     WHERE id=$1
                     """,
                     (gid,),
@@ -468,36 +539,33 @@ class ChannelRewards:
             row3 = await self.db.fetchrow("SELECT * FROM ng_channel_giveaways WHERE id=$1", (gid,))
             if row3:
                 kb = kb_factory(gid) if kb_factory else None
-                await self._edit_channel(
+                await self.refresh_channel_post(
                     bot,
-                    str(row3.get("channel_id") or ""),
-                    str(row3.get("message_id") or ""),
-                    self.giveaway_text(dict(row3)),
-                    kb,
+                    channel=str(row3.get("channel_id") or ""),
+                    message_id=str(row3.get("message_id") or "") or None,
+                    text=self.giveaway_text(dict(row3)),
+                    kb=kb,
+                    table="ng_channel_giveaways",
+                    row_id=gid,
+                    source_message=source_message,
                 )
         except Exception:
-            log.exception("giveaway edit message")
+            log.exception("giveaway refresh")
         label = self.prize_label(kind, amount, item)
-        return f"✅ جایزه دریافت شد: {label}"
+        return f"✅ جایزه شما ثبت و واریز شد.\n🎁 {label}\nاز موجودی کشور/انبار خودت قابل استفاده است."
 
+    # ---- Raffles ----
     async def create_raffle(
-        self,
-        owner_pid: int,
-        kind: str,
-        amount: float,
-        capacity: int,
-        bot=None,
-        channel: str | None = None,
-        item_code: str | None = None,
-        kb_factory=None,
+        self, owner_pid: int, kind: str, amount: float, capacity: int,
+        bot=None, channel: str | None = None, item_code: str | None = None, kb_factory=None,
     ) -> dict:
         if not self.g.is_owner(int(owner_pid)):
             raise ChannelRewardError("فقط مالک")
         kind = (kind or "").lower().strip()
-        if kind not in ("money", "atom", "equipment"):
-            raise ChannelRewardError("نوع جایزه نامعتبر است.")
         if kind == "equipment":
             kind = "atom"
+        if kind not in ("money", "atom"):
+            raise ChannelRewardError("نوع جایزه نامعتبر است.")
         amount = float(amount)
         capacity = int(capacity)
         if amount <= 0 or int(amount) != amount:
@@ -539,7 +607,7 @@ class ChannelRewards:
             raise
         return dict(row)
 
-    async def join_raffle(self, pid: int, raffle_id: int, bot=None, kb_factory=None) -> str:
+    async def join_raffle(self, pid: int, raffle_id: int, bot=None, kb_factory=None, source_message=None) -> str:
         await self.ensure_schema()
         pid = int(pid)
         rid = int(raffle_id)
@@ -580,16 +648,23 @@ class ChannelRewards:
             row2 = await self.db.fetchrow("SELECT * FROM ng_channel_raffles WHERE id=$1", (rid,))
             if row2:
                 kb = kb_factory(rid) if kb_factory else None
-                await self._edit_channel(
+                await self.refresh_channel_post(
                     bot,
-                    str(row2.get("channel_id") or ""),
-                    str(row2.get("message_id") or ""),
-                    self.raffle_text(dict(row2)),
-                    kb,
+                    channel=str(row2.get("channel_id") or ""),
+                    message_id=str(row2.get("message_id") or "") or None,
+                    text=self.raffle_text(dict(row2)),
+                    kb=kb,
+                    table="ng_channel_raffles",
+                    row_id=rid,
+                    source_message=source_message,
                 )
         except Exception:
-            log.exception("raffle edit message")
-        return "شما به لیست اعضا اضافه شدید ✅ صبور باشید تا قرعه‌کشی به اتمام برسد."
+            log.exception("raffle refresh")
+        return (
+            "✅ ثبت‌نام شما در قرعه‌کشی انجام شد.\n"
+            "شما به لیست شرکت‌کنندگان اضافه شدید.\n"
+            "صبور باشید تا قرعه‌کشی به اتمام برسد."
+        )
 
     async def list_active_raffles(self) -> list[dict]:
         await self.ensure_schema()
@@ -641,18 +716,19 @@ class ChannelRewards:
                 row2 = await self.get_raffle(rid)
                 if row2:
                     kb = kb_factory(rid) if kb_factory else None
-                    await self._edit_channel(
+                    await self.refresh_channel_post(
                         bot,
-                        str(row2.get("channel_id") or ""),
-                        str(row2.get("message_id") or ""),
-                        self.raffle_text(row2),
-                        kb,
+                        channel=str(row2.get("channel_id") or ""),
+                        message_id=str(row2.get("message_id") or "") or None,
+                        text=self.raffle_text(row2),
+                        kb=kb,
+                        table="ng_channel_raffles",
+                        row_id=rid,
                     )
             except Exception:
                 pass
             return "قرعه‌کشی بدون شرکت‌کننده بسته شد. برنده‌ای انتخاب نشد."
 
-        # already has winner from partial run?
         winner_pid = row.get("winner_player_id")
         if not winner_pid:
             winner_pid = int(random.choice(entries)["player_id"])
@@ -664,7 +740,6 @@ class ChannelRewards:
                 """,
                 (int(winner_pid), now, rid),
             )
-            # re-read in case concurrent
             row = await self.db.fetchrow("SELECT * FROM ng_channel_raffles WHERE id=$1", (rid,))
             winner_pid = int(row.get("winner_player_id") or winner_pid)
 
@@ -691,7 +766,6 @@ class ChannelRewards:
                 log.exception("raffle pay")
                 raise ChannelRewardError(f"برنده انتخاب شد ولی پرداخت ناموفق بود: {e}") from e
 
-        # Dramatic countdown announce in channel
         ch = str(row.get("channel_id") or DEFAULT_CHANNEL)
         prize = self.prize_label(row.get("kind") or "", float(row.get("amount") or 0), row.get("item_code"))
         row_now = await self.get_raffle(rid) or dict(row)
@@ -700,13 +774,10 @@ class ChannelRewards:
             try:
                 if int(row_now.get("teaser_sent") or 0) != 1:
                     await self._send_channel(
-                        bot,
-                        ch,
-                        "🎯 آماده‌اید ببینیم برنده خوش‌شانس این دور از قرعه‌کشی کیه؟ 🎲✨",
+                        bot, ch, "🎯 آماده‌اید ببینیم برنده خوش‌شانس این دور از قرعه‌کشی کیه؟ 🎲✨"
                     )
                     await self.db.execute(
-                        "UPDATE ng_channel_raffles SET teaser_sent=1 WHERE id=$1",
-                        (rid,),
+                        "UPDATE ng_channel_raffles SET teaser_sent=1 WHERE id=$1", (rid,)
                     )
                     await asyncio.sleep(3)
                     await self._send_channel(bot, ch, "3️⃣")
@@ -724,37 +795,34 @@ class ChannelRewards:
                     f"🎁 جایزه: {prize}\n\n"
                     f"امیدواریم دفعات بعدی شما برنده باشید! 🍀\n"
                     f"قرعه‌کشی به پایان رسید."
-                ).replace("\\n", chr(10))
-                # fix - use real newlines
-                final = (
-                    f"🏆 آقای/خانم «{winner_name}»"
-                    + chr(10) + chr(10)
-                    + "🎉 برنده خوش‌شانس این دور از قرعه‌کشی ما بودند!"
-                    + chr(10)
-                    + f"🎁 جایزه: {prize}"
-                    + chr(10) + chr(10)
-                    + "امیدواریم دفعات بعدی شما برنده باشید! 🍀"
-                    + chr(10)
-                    + "قرعه‌کشی به پایان رسید."
                 )
                 await self._send_channel(bot, ch, final)
                 await self.db.execute(
-                    "UPDATE ng_channel_raffles SET result_announced=1 WHERE id=$1",
-                    (rid,),
+                    "UPDATE ng_channel_raffles SET result_announced=1 WHERE id=$1", (rid,)
                 )
+                try:
+                    await self.notify_user_dm(
+                        bot,
+                        int(winner_pid),
+                        f"🏆 تبریک! شما برنده قرعه‌کشی شدید.\n🎁 جایزه: {prize}\nبه حساب کشورتان واریز شد.",
+                    )
+                except Exception:
+                    pass
             except Exception as e:
-                log.warning("raffle result announce: %s", e)
+                log.warning("raffle announce: %s", e)
 
         try:
             row2 = await self.get_raffle(rid)
             if row2:
                 kb = kb_factory(rid) if kb_factory else None
-                await self._edit_channel(
+                await self.refresh_channel_post(
                     bot,
-                    str(row2.get("channel_id") or ""),
-                    str(row2.get("message_id") or ""),
-                    self.raffle_text(row2),
-                    kb,
+                    channel=str(row2.get("channel_id") or ""),
+                    message_id=str(row2.get("message_id") or "") or None,
+                    text=self.raffle_text(row2),
+                    kb=kb,
+                    table="ng_channel_raffles",
+                    row_id=rid,
                 )
         except Exception:
             pass

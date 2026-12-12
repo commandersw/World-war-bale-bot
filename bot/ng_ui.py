@@ -398,10 +398,23 @@ async def create_bot(token: str):
 
 
 def _uid(obj):
-    """Resolve numeric user id from message or callback query (Bale/Telegram shapes)."""
+    """Resolve numeric user id from message or callback query (python-bale-bot)."""
     if obj is None:
         return None
-    # direct fields on callback query
+    # CallbackQuery: from_user / user
+    for attr in ("from_user", "user", "author", "from_", "sender"):
+        u = getattr(obj, attr, None)
+        if u is None:
+            continue
+        if isinstance(u, dict):
+            raw = u.get("user_id") or u.get("id")
+        else:
+            raw = getattr(u, "user_id", None) or getattr(u, "id", None)
+        try:
+            if raw is not None:
+                return int(raw)
+        except Exception:
+            pass
     for attr in ("user_id", "from_id", "sender_id"):
         raw = getattr(obj, attr, None)
         if raw is not None and not hasattr(raw, "id"):
@@ -409,30 +422,7 @@ def _uid(obj):
                 return int(raw)
             except Exception:
                 pass
-    u = (
-        getattr(obj, "author", None)
-        or getattr(obj, "from_user", None)
-        or getattr(obj, "user", None)
-        or getattr(obj, "from_", None)
-        or getattr(obj, "sender", None)
-    )
-    if isinstance(u, dict):
-        raw = u.get("user_id") or u.get("id") or u.get("from_id")
-        try:
-            return int(raw)
-        except Exception:
-            return None
-    if not u:
-        # nested message author
-        msg = getattr(obj, "message", None)
-        if msg is not None and msg is not obj:
-            return _uid(msg)
-        return None
-    raw = getattr(u, "user_id", None) or getattr(u, "id", None)
-    try:
-        return int(raw)
-    except Exception:
-        return None
+    return None
 
 
 def _text(m):
@@ -3292,12 +3282,11 @@ def register_handlers(bot, app_ctx: dict):
                         pass
                     return
 
-            # Channel giveaway / raffle — MUST answer callback once (before generic ⏳)
+            # Channel giveaway / raffle (channel buttons)
             if data.startswith("ng:cgive:claim:") or data.startswith("ng:craft:join:"):
                 from modules.ng.channel_rewards import ChannelRewardError
                 alert = "خطا در پردازش. بعداً تلاش کنید."
-                ok_join = False
-                is_raffle = data.startswith("ng:craft:join:")
+                src_msg = getattr(cq, "message", None)
                 try:
                     try:
                         await ensure(pid)
@@ -3307,132 +3296,44 @@ def register_handlers(bot, app_ctx: dict):
                         gid = int(data.split(":")[-1])
                         def _gkb(i):
                             return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}")]])
-                        alert = await game.channel_rewards.claim_giveaway(pid, gid, bot=bot, kb_factory=_gkb)
-                        ok_join = True
-                        # refresh source message text if still active
-                        try:
-                            row = await game.db.fetchrow("SELECT * FROM ng_channel_giveaways WHERE id=$1", (gid,))
-                            if row and getattr(cq, "message", None) is not None:
-                                body = game.channel_rewards.giveaway_text(dict(row))
-                                kb = _gkb(gid) if (row.get("status") == "active" and int(row.get("remaining") or 0) > 0) else None
-                                msgm = cq.message
-                                for attr in ("edit_text", "edit", "edit_message_text"):
-                                    fn = getattr(msgm, attr, None)
-                                    if callable(fn):
-                                        try:
-                                            if kb is not None:
-                                                await fn(body, components=kb)
-                                            else:
-                                                await fn(body)
-                                            break
-                                        except TypeError:
-                                            try:
-                                                await fn(body)
-                                                break
-                                            except Exception:
-                                                pass
-                                        except Exception:
-                                            pass
-                        except Exception:
-                            log.exception("cgive local edit")
+                        alert = await game.channel_rewards.claim_giveaway(
+                            pid, gid, bot=bot, kb_factory=_gkb, source_message=src_msg
+                        )
                     else:
                         rid = int(data.split(":")[-1])
                         def _rkb(i):
                             return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}")]])
-                        alert = await game.channel_rewards.join_raffle(pid, rid, bot=bot, kb_factory=_rkb)
-                        ok_join = True
-                        try:
-                            row = await game.db.fetchrow("SELECT * FROM ng_channel_raffles WHERE id=$1", (rid,))
-                            if row and getattr(cq, "message", None) is not None:
-                                body = game.channel_rewards.raffle_text(dict(row))
-                                kb = _rkb(rid) if (row.get("status") == "active") else None
-                                msgm = cq.message
-                                for attr in ("edit_text", "edit", "edit_message_text"):
-                                    fn = getattr(msgm, attr, None)
-                                    if callable(fn):
-                                        try:
-                                            if kb is not None:
-                                                await fn(body, components=kb)
-                                            else:
-                                                await fn(body)
-                                            break
-                                        except TypeError:
-                                            try:
-                                                await fn(body)
-                                                break
-                                            except Exception:
-                                                pass
-                                        except Exception:
-                                            pass
-                        except Exception:
-                            log.exception("craft local edit")
+                        alert = await game.channel_rewards.join_raffle(
+                            pid, rid, bot=bot, kb_factory=_rkb, source_message=src_msg
+                        )
                 except ChannelRewardError as e:
                     alert = str(e)
-                    ok_join = False
                 except Exception:
                     log.exception("channel reward claim/join")
                     alert = "خطا در پردازش. بعداً تلاش کنید."
-                    ok_join = False
-                answered = False
-                alert_s = str(alert)[:180]
-                # 1) cq.answer variants
-                for kwargs in (
-                    {"text": alert_s, "show_alert": True},
-                    {"text": alert_s, "alert": True},
-                    {"text": alert_s},
-                    {},
-                ):
+                # Always DM user (python-bale-bot has no reliable answerCallbackQuery)
+                try:
+                    await game.channel_rewards.notify_user_dm(bot, int(pid), str(alert))
+                except Exception:
                     try:
-                        ans = getattr(cq, "answer", None)
-                        if not callable(ans):
-                            break
-                        r = ans(**kwargs) if kwargs else ans()
+                        await bot.send_message(int(pid), str(alert)[:3500])
+                    except Exception:
+                        log.exception("dm fallback")
+                # Best-effort callback answer (if library/API supports)
+                try:
+                    ans = getattr(cq, "answer", None)
+                    if callable(ans):
+                        r = ans(text=str(alert)[:180], show_alert=True)
                         if hasattr(r, "__await__"):
                             await r
-                        answered = True
-                        break
-                    except TypeError:
-                        continue
-                    except Exception as e:
-                        log.debug("cq.answer fail %s: %s", kwargs, e)
-                # 2) bot.answer_callback_query
-                if not answered:
-                    cq_id = (
-                        getattr(cq, "id", None)
-                        or getattr(cq, "query_id", None)
-                        or getattr(cq, "callback_query_id", None)
-                    )
-                    for name in ("answer_callback_query", "answerCallbackQuery"):
-                        fn = getattr(bot, name, None)
-                        if not callable(fn) or cq_id is None:
-                            continue
-                        try:
-                            r = fn(cq_id, text=alert_s, show_alert=True)
-                            if hasattr(r, "__await__"):
-                                await r
-                            answered = True
-                            break
-                        except TypeError:
-                            try:
-                                r = fn(callback_query_id=cq_id, text=alert_s, show_alert=True)
-                                if hasattr(r, "__await__"):
-                                    await r
-                                answered = True
-                                break
-                            except Exception:
-                                continue
-                        except Exception:
-                            continue
-                # 3) Always DM fallback so user never sees silence
-                try:
-                    await bot.send_message(int(pid), str(alert)[:3500])
                 except Exception:
-                    log.exception("channel reward dm fallback pid=%s", pid)
+                    pass
                 return
 
             try:
                 if hasattr(cq, "answer"):
                     await cq.answer(text="⏳", show_alert=False)
+
 
             except Exception:
                 pass
