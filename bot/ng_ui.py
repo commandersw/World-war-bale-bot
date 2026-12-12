@@ -907,6 +907,18 @@ def register_handlers(bot, app_ctx: dict):
 
     @bot.listen("on_ready")
     async def on_ready():
+        try:
+            u = getattr(bot, "user", None)
+            un = getattr(u, "username", None) if u is not None else None
+            if un:
+                game._bot_username = str(un).lstrip("@")
+                try:
+                    game.channel_rewards._bot_username = game._bot_username
+                except Exception:
+                    pass
+                log.info("bot username cached: %s", game._bot_username)
+        except Exception:
+            log.exception("cache bot username")
         log.info("NG UI ready")
 
     @bot.listen("on_message")
@@ -1274,8 +1286,9 @@ def register_handlers(bot, app_ctx: dict):
                     from modules.ng.channel_rewards import ChannelRewardError
                     gkind = st.get("prize_kind") or "money"
                     amount = float(st.get("amount") or 0)
-                    def _gkb(i):
-                        return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}")]])
+                    async def _gkb(i):
+                            rows = await game.channel_rewards.giveaway_button_row_async(i, bot=bot)
+                            return ik([rows])
                     try:
                         row = await game.channel_rewards.create_giveaway(
                             pid, gkind, amount, cap, bot=bot, kb_factory=_gkb
@@ -1306,8 +1319,9 @@ def register_handlers(bot, app_ctx: dict):
                     gkind = st.get("prize_kind") or "money"
                     amount = float(st.get("amount") or 0)
                     cap = int(st.get("capacity") or 0)
-                    def _gkb(i):
-                        return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}")]])
+                    async def _gkb(i):
+                            rows = await game.channel_rewards.giveaway_button_row_async(i, bot=bot)
+                            return ik([rows])
                     try:
                         row = await game.channel_rewards.create_giveaway(
                             pid, gkind, amount, cap, bot=bot, channel=ch, kb_factory=_gkb
@@ -1355,7 +1369,8 @@ def register_handlers(bot, app_ctx: dict):
                     rkind = st.get("prize_kind") or "money"
                     cap = int(st.get("capacity") or 0)
                     def _rkb(i):
-                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}")]])
+                            rows = game.channel_rewards.raffle_button_row(i, bot=bot)
+                            return ik([rows])
                     try:
                         row = await game.channel_rewards.create_raffle(
                             pid, rkind, float(int(amt)), cap, bot=bot, kb_factory=_rkb
@@ -1387,7 +1402,8 @@ def register_handlers(bot, app_ctx: dict):
                     amount = float(st.get("amount") or 0)
                     cap = int(st.get("capacity") or 0)
                     def _rkb(i):
-                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}")]])
+                            rows = game.channel_rewards.raffle_button_row(i, bot=bot)
+                            return ik([rows])
                     try:
                         row = await game.channel_rewards.create_raffle(
                             pid, rkind, amount, cap, bot=bot, channel=ch, kb_factory=_rkb
@@ -2562,12 +2578,49 @@ def register_handlers(bot, app_ctx: dict):
                 start_msg = await game.get_setting("start_message", game.DEFAULT_START)
                 nav_home(pid)
                 await reply(message, start_msg, main_kb(owner, bool(code)))  # includes 🎫 تیکت
-                # deep-link referral: /start WW123456
+                # deep-link referral / channel rewards: /start PAYLOAD
                 payload = ""
                 if text.startswith("/start"):
                     parts = text.split(maxsplit=1)
                     if len(parts) > 1:
                         payload = parts[1].strip()
+                # Channel giveaway / raffle deep-links (primary path — works without callback)
+                if payload:
+                    try:
+                        parsed = game.channel_rewards.parse_start_payload(payload)
+                    except Exception:
+                        parsed = None
+                        log.exception("parse channel start payload")
+                    if parsed:
+                        kind, rid = parsed
+                        try:
+                            await ensure(pid)
+                        except Exception:
+                            pass
+                        try:
+                            if kind == "giveaway":
+                                def _gkb(i):
+                                    rows = game.channel_rewards.giveaway_button_row(i, bot=bot)
+                                    return ik([rows])
+                                msg_txt = await game.channel_rewards.claim_giveaway(
+                                    pid, rid, bot=bot, kb_factory=_gkb, source_message=None
+                                )
+                            else:
+                                def _rkb(i):
+                                    rows = game.channel_rewards.raffle_button_row(i, bot=bot)
+                                    return ik([rows])
+                                msg_txt = await game.channel_rewards.join_raffle(
+                                    pid, rid, bot=bot, kb_factory=_rkb, source_message=None
+                                )
+                            await reply(message, msg_txt, main_kb(owner, bool(await game.player_country(pid))))
+                        except Exception as e:
+                            from modules.ng.channel_rewards import ChannelRewardError
+                            if isinstance(e, ChannelRewardError):
+                                await reply(message, f"❌ {e}", main_kb(owner, bool(code)))
+                            else:
+                                log.exception("channel reward deep-link")
+                                await reply(message, "❌ خطا در ثبت جایزه/قرعه‌کشی. دوباره تلاش کنید.", main_kb(owner, bool(code)))
+                        return
                 if payload:
                     try:
                         ref_msg = await game.apply_referral_code(pid, payload)
@@ -3294,15 +3347,17 @@ def register_handlers(bot, app_ctx: dict):
                         pass
                     if data.startswith("ng:cgive:claim:"):
                         gid = int(data.split(":")[-1])
-                        def _gkb(i):
-                            return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}")]])
+                        async def _gkb(i):
+                            rows = await game.channel_rewards.giveaway_button_row_async(i, bot=bot)
+                            return ik([rows])
                         alert = await game.channel_rewards.claim_giveaway(
                             pid, gid, bot=bot, kb_factory=_gkb, source_message=src_msg
                         )
                     else:
                         rid = int(data.split(":")[-1])
                         def _rkb(i):
-                            return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}")]])
+                            rows = game.channel_rewards.raffle_button_row(i, bot=bot)
+                            return ik([rows])
                         alert = await game.channel_rewards.join_raffle(
                             pid, rid, bot=bot, kb_factory=_rkb, source_message=src_msg
                         )
@@ -3553,7 +3608,8 @@ def register_handlers(bot, app_ctx: dict):
                 if data.startswith("ng:craft:finish:"):
                     rid = int(data.split(":")[-1])
                     def _rkb(i):
-                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}")]])
+                            rows = game.channel_rewards.raffle_button_row(i, bot=bot)
+                            return ik([rows])
                     try:
                         await out("⏳ در حال اتمام قرعه‌کشی و اعلام برنده…")
                         result = await game.channel_rewards.finish_raffle(pid, rid, bot=bot, kb_factory=_rkb)

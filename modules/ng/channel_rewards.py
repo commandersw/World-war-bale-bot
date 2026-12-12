@@ -11,6 +11,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_CHANNEL = "@wdknews"
 ATOM_ITEM = "nuke_bomb"
+START_GIVEAWAY_PREFIX = "CGIVE_"
+START_RAFFLE_PREFIX = "CRAFF_"
 
 STATUS_ACTIVE = "active"
 STATUS_COMPLETED = "completed"
@@ -25,6 +27,133 @@ class ChannelRewards:
     def __init__(self, game):
         self.g = game
         self.db = game.db
+        self._bot_username: str | None = None
+
+    def resolve_bot_username(self, bot=None) -> str:
+        """Best-effort public username for deep links (ble.ir/<user>)."""
+        if self._bot_username:
+            return self._bot_username
+        candidates = []
+        try:
+            import config as _cfg
+            candidates.append(getattr(_cfg, "BOT_USERNAME", None))
+        except Exception:
+            pass
+        try:
+            st = getattr(self.g, "settings", None)
+            if st is not None:
+                candidates.append(getattr(st, "BOT_USERNAME", None) or getattr(st, "bot_username", None))
+                if isinstance(st, dict):
+                    candidates.append(st.get("BOT_USERNAME") or st.get("bot_username"))
+        except Exception:
+            pass
+        if bot is not None:
+            try:
+                u = getattr(bot, "user", None) or getattr(bot, "client_user", None)
+                if u is not None:
+                    candidates.append(getattr(u, "username", None))
+            except Exception:
+                pass
+        try:
+            cached = getattr(self.g, "_bot_username", None)
+            candidates.append(cached)
+        except Exception:
+            pass
+        for c in candidates:
+            if not c:
+                continue
+            un = str(c).strip().lstrip("@")
+            if un and un.lower() not in ("none", "null"):
+                self._bot_username = un
+                try:
+                    self.g._bot_username = un
+                except Exception:
+                    pass
+                return un
+        return ""
+
+    async def resolve_bot_username_async(self, bot=None) -> str:
+        un = self.resolve_bot_username(bot)
+        if un:
+            return un
+        if bot is None:
+            return ""
+        for name in ("get_me", "getMe"):
+            fn = getattr(bot, name, None)
+            if not callable(fn):
+                continue
+            try:
+                me = fn()
+                if hasattr(me, "__await__"):
+                    me = await me
+                un = getattr(me, "username", None) if me is not None else None
+                if not un and isinstance(me, dict):
+                    un = me.get("username")
+                if un:
+                    un = str(un).lstrip("@")
+                    self._bot_username = un
+                    try:
+                        self.g._bot_username = un
+                    except Exception:
+                        pass
+                    return un
+            except Exception as e:
+                log.warning("get_me for username: %s", e)
+        return ""
+
+    def deep_link(self, payload: str, bot=None, username: str | None = None) -> str:
+        un = (username or self.resolve_bot_username(bot) or "").lstrip("@")
+        payload = str(payload or "").strip().replace(" ", "")
+        if not un:
+            return f"https://ble.ir/bot?start={payload}"
+        return f"https://ble.ir/{un}?start={payload}"
+
+    def giveaway_start_payload(self, gid: int) -> str:
+        return f"{START_GIVEAWAY_PREFIX}{int(gid)}"
+
+    def raffle_start_payload(self, rid: int) -> str:
+        return f"{START_RAFFLE_PREFIX}{int(rid)}"
+
+    def giveaway_button_row(self, gid: int, bot=None, username: str | None = None):
+        url = self.deep_link(self.giveaway_start_payload(gid), bot=bot, username=username)
+        return [{"text": "🎁 گرفتن جایزه", "url": url}]
+
+    def raffle_button_row(self, rid: int, bot=None, username: str | None = None):
+        url = self.deep_link(self.raffle_start_payload(rid), bot=bot, username=username)
+        return [{"text": "🎲 شرکت در قرعه‌کشی", "url": url}]
+
+    async def giveaway_button_row_async(self, gid: int, bot=None):
+        un = await self.resolve_bot_username_async(bot)
+        return self.giveaway_button_row(gid, bot=bot, username=un)
+
+    async def raffle_button_row_async(self, rid: int, bot=None):
+        un = await self.resolve_bot_username_async(bot)
+        return self.raffle_button_row(rid, bot=bot, username=un)
+
+    def parse_start_payload(self, payload: str) -> tuple[str, int] | None:
+        p = (payload or "").strip()
+        if not p:
+            return None
+        # strip accidental leading /
+        if p.startswith("/start"):
+            parts = p.split(maxsplit=1)
+            p = parts[1].strip() if len(parts) > 1 else ""
+        up = p.upper()
+        for prefix, kind in (
+            (START_GIVEAWAY_PREFIX, "giveaway"),
+            ("GIVE_", "giveaway"),
+            ("GIVEAWAY_", "giveaway"),
+            (START_RAFFLE_PREFIX, "raffle"),
+            ("RAFF_", "raffle"),
+            ("RAFFLE_", "raffle"),
+        ):
+            if up.startswith(prefix):
+                rest = up[len(prefix):].strip()
+                try:
+                    return kind, int(rest)
+                except Exception:
+                    return None
+        return None
 
     async def ensure_schema(self) -> None:
         stmts = [
@@ -144,7 +273,7 @@ class ChannelRewards:
             f"ثبت‌نام‌شده: {joined}\n"
             f"باقی‌مانده: {rem}\n\n"
             f"مدت: محدود\n\n"
-            f"برای شرکت در قرعه‌کشی فقط کافیه روی دکمه زیر بزنی!"
+            f"برای شرکت روی دکمه زیر بزن و وارد پیوی ربات شو تا ثبت‌نامت قطعی شود!"
         )
 
     async def resolve_channel(self, bot, raw: str | None = None) -> str:
@@ -453,7 +582,12 @@ class ChannelRewards:
         )
         row = await self.db.fetchrow("SELECT * FROM ng_channel_giveaways WHERE id=$1", (gid,))
         text = self.giveaway_text(dict(row))
-        kb = kb_factory(gid) if kb_factory else None
+        if kb_factory:
+            kb = kb_factory(gid)
+            if hasattr(kb, "__await__"):
+                kb = await kb
+        else:
+            kb = await self._kb_from_rows(await self.giveaway_button_row_async(gid, bot=bot))
         try:
             msg = await self._send_channel(bot, ch, text, kb)
             mid = self._msg_id(msg)
@@ -538,7 +672,13 @@ class ChannelRewards:
         try:
             row3 = await self.db.fetchrow("SELECT * FROM ng_channel_giveaways WHERE id=$1", (gid,))
             if row3:
-                kb = kb_factory(gid) if kb_factory else None
+                kb = None
+                if kb_factory:
+                    kb = kb_factory(gid)
+                    if hasattr(kb, "__await__"):
+                        kb = await kb
+                else:
+                    kb = await self._kb_from_rows(await self.giveaway_button_row_async(gid, bot=bot))
                 await self.refresh_channel_post(
                     bot,
                     channel=str(row3.get("channel_id") or ""),
@@ -589,7 +729,12 @@ class ChannelRewards:
         )
         row = await self.db.fetchrow("SELECT * FROM ng_channel_raffles WHERE id=$1", (rid,))
         text = self.raffle_text(dict(row))
-        kb = kb_factory(rid) if kb_factory else None
+        if kb_factory:
+            kb = kb_factory(rid)
+            if hasattr(kb, "__await__"):
+                kb = await kb
+        else:
+            kb = await self._kb_from_rows(await self.raffle_button_row_async(rid, bot=bot))
         try:
             msg = await self._send_channel(bot, ch, text, kb)
             mid = self._msg_id(msg)
@@ -647,7 +792,13 @@ class ChannelRewards:
         try:
             row2 = await self.db.fetchrow("SELECT * FROM ng_channel_raffles WHERE id=$1", (rid,))
             if row2:
-                kb = kb_factory(rid) if kb_factory else None
+                kb = None
+                if kb_factory:
+                    kb = kb_factory(rid)
+                    if hasattr(kb, "__await__"):
+                        kb = await kb
+                else:
+                    kb = await self._kb_from_rows(await self.raffle_button_row_async(rid, bot=bot))
                 await self.refresh_channel_post(
                     bot,
                     channel=str(row2.get("channel_id") or ""),
@@ -715,7 +866,11 @@ class ChannelRewards:
             try:
                 row2 = await self.get_raffle(rid)
                 if row2:
-                    kb = kb_factory(rid) if kb_factory else None
+                    kb = None
+                if kb_factory:
+                    kb = kb_factory(rid)
+                    if hasattr(kb, "__await__"):
+                        kb = await kb
                     await self.refresh_channel_post(
                         bot,
                         channel=str(row2.get("channel_id") or ""),
@@ -814,7 +969,11 @@ class ChannelRewards:
         try:
             row2 = await self.get_raffle(rid)
             if row2:
-                kb = kb_factory(rid) if kb_factory else None
+                kb = None
+                if kb_factory:
+                    kb = kb_factory(rid)
+                    if hasattr(kb, "__await__"):
+                        kb = await kb
                 await self.refresh_channel_post(
                     bot,
                     channel=str(row2.get("channel_id") or ""),
