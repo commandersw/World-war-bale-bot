@@ -398,8 +398,35 @@ async def create_bot(token: str):
 
 
 def _uid(obj):
-    u = getattr(obj, "author", None) or getattr(obj, "from_user", None) or getattr(obj, "user", None)
+    """Resolve numeric user id from message or callback query (Bale/Telegram shapes)."""
+    if obj is None:
+        return None
+    # direct fields on callback query
+    for attr in ("user_id", "from_id", "sender_id"):
+        raw = getattr(obj, attr, None)
+        if raw is not None and not hasattr(raw, "id"):
+            try:
+                return int(raw)
+            except Exception:
+                pass
+    u = (
+        getattr(obj, "author", None)
+        or getattr(obj, "from_user", None)
+        or getattr(obj, "user", None)
+        or getattr(obj, "from_", None)
+        or getattr(obj, "sender", None)
+    )
+    if isinstance(u, dict):
+        raw = u.get("user_id") or u.get("id") or u.get("from_id")
+        try:
+            return int(raw)
+        except Exception:
+            return None
     if not u:
+        # nested message author
+        msg = getattr(obj, "message", None)
+        if msg is not None and msg is not obj:
+            return _uid(msg)
         return None
     raw = getattr(u, "user_id", None) or getattr(u, "id", None)
     try:
@@ -1258,7 +1285,7 @@ def register_handlers(bot, app_ctx: dict):
                     gkind = st.get("prize_kind") or "money"
                     amount = float(st.get("amount") or 0)
                     def _gkb(i):
-                        return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}", "success")]])
+                        return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}")]])
                     try:
                         row = await game.channel_rewards.create_giveaway(
                             pid, gkind, amount, cap, bot=bot, kb_factory=_gkb
@@ -1290,7 +1317,7 @@ def register_handlers(bot, app_ctx: dict):
                     amount = float(st.get("amount") or 0)
                     cap = int(st.get("capacity") or 0)
                     def _gkb(i):
-                        return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}", "success")]])
+                        return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}")]])
                     try:
                         row = await game.channel_rewards.create_giveaway(
                             pid, gkind, amount, cap, bot=bot, channel=ch, kb_factory=_gkb
@@ -1338,7 +1365,7 @@ def register_handlers(bot, app_ctx: dict):
                     rkind = st.get("prize_kind") or "money"
                     cap = int(st.get("capacity") or 0)
                     def _rkb(i):
-                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}", "success")]])
+                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}")]])
                     try:
                         row = await game.channel_rewards.create_raffle(
                             pid, rkind, float(int(amt)), cap, bot=bot, kb_factory=_rkb
@@ -1370,7 +1397,7 @@ def register_handlers(bot, app_ctx: dict):
                     amount = float(st.get("amount") or 0)
                     cap = int(st.get("capacity") or 0)
                     def _rkb(i):
-                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}", "success")]])
+                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}")]])
                     try:
                         row = await game.channel_rewards.create_raffle(
                             pid, rkind, amount, cap, bot=bot, channel=ch, kb_factory=_rkb
@@ -3025,9 +3052,31 @@ def register_handlers(bot, app_ctx: dict):
     @bot.listen("on_callback")
     async def on_callback(cq):
         try:
-            data = (getattr(cq, "data", None) or "").strip()
+            data = (
+                getattr(cq, "data", None)
+                or getattr(cq, "callback_data", None)
+                or getattr(cq, "payload", None)
+                or ""
+            )
+            if isinstance(data, dict):
+                data = data.get("data") or data.get("callback_data") or data.get("payload") or ""
+            data = str(data or "").strip()
             pid = _uid(cq)
+            if not pid:
+                # last attempt from nested structures
+                try:
+                    fr = getattr(cq, "from_user", None) or getattr(cq, "user", None)
+                    if isinstance(fr, dict):
+                        pid = int(fr.get("id") or fr.get("user_id"))
+                except Exception:
+                    pid = None
             if not pid or not data:
+                log.warning(
+                    "callback ignored pid=%s data=%r cq_type=%s",
+                    pid,
+                    (data or "")[:80],
+                    type(cq).__name__,
+                )
                 return
             if data.startswith("ng:train:yes:") or data.startswith("ng:train:no:"):
                 accept = data.startswith("ng:train:yes:")
@@ -3257,7 +3306,7 @@ def register_handlers(bot, app_ctx: dict):
                     if data.startswith("ng:cgive:claim:"):
                         gid = int(data.split(":")[-1])
                         def _gkb(i):
-                            return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}", "success")]])
+                            return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}")]])
                         alert = await game.channel_rewards.claim_giveaway(pid, gid, bot=bot, kb_factory=_gkb)
                         ok_join = True
                         # refresh source message text if still active
@@ -3289,7 +3338,7 @@ def register_handlers(bot, app_ctx: dict):
                     else:
                         rid = int(data.split(":")[-1])
                         def _rkb(i):
-                            return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}", "success")]])
+                            return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}")]])
                         alert = await game.channel_rewards.join_raffle(pid, rid, bot=bot, kb_factory=_rkb)
                         ok_join = True
                         try:
@@ -3325,9 +3374,12 @@ def register_handlers(bot, app_ctx: dict):
                     alert = "خطا در پردازش. بعداً تلاش کنید."
                     ok_join = False
                 answered = False
+                alert_s = str(alert)[:180]
+                # 1) cq.answer variants
                 for kwargs in (
-                    {"text": str(alert)[:180], "show_alert": True},
-                    {"text": str(alert)[:180]},
+                    {"text": alert_s, "show_alert": True},
+                    {"text": alert_s, "alert": True},
+                    {"text": alert_s},
                     {},
                 ):
                     try:
@@ -3341,13 +3393,41 @@ def register_handlers(bot, app_ctx: dict):
                         break
                     except TypeError:
                         continue
-                    except Exception:
-                        continue
+                    except Exception as e:
+                        log.debug("cq.answer fail %s: %s", kwargs, e)
+                # 2) bot.answer_callback_query
                 if not answered:
-                    try:
-                        await bot.send_message(int(pid), str(alert)[:3500])
-                    except Exception:
-                        pass
+                    cq_id = (
+                        getattr(cq, "id", None)
+                        or getattr(cq, "query_id", None)
+                        or getattr(cq, "callback_query_id", None)
+                    )
+                    for name in ("answer_callback_query", "answerCallbackQuery"):
+                        fn = getattr(bot, name, None)
+                        if not callable(fn) or cq_id is None:
+                            continue
+                        try:
+                            r = fn(cq_id, text=alert_s, show_alert=True)
+                            if hasattr(r, "__await__"):
+                                await r
+                            answered = True
+                            break
+                        except TypeError:
+                            try:
+                                r = fn(callback_query_id=cq_id, text=alert_s, show_alert=True)
+                                if hasattr(r, "__await__"):
+                                    await r
+                                answered = True
+                                break
+                            except Exception:
+                                continue
+                        except Exception:
+                            continue
+                # 3) Always DM fallback so user never sees silence
+                try:
+                    await bot.send_message(int(pid), str(alert)[:3500])
+                except Exception:
+                    log.exception("channel reward dm fallback pid=%s", pid)
                 return
 
             try:
@@ -3572,7 +3652,7 @@ def register_handlers(bot, app_ctx: dict):
                 if data.startswith("ng:craft:finish:"):
                     rid = int(data.split(":")[-1])
                     def _rkb(i):
-                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}", "success")]])
+                        return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}")]])
                     try:
                         await out("⏳ در حال اتمام قرعه‌کشی و اعلام برنده…")
                         result = await game.channel_rewards.finish_raffle(pid, rid, bot=bot, kb_factory=_rkb)

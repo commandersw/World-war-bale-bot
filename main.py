@@ -482,6 +482,20 @@ async def async_main() -> None:
                                         bot.dispatch("message", msg)
                                         bot.dispatch("on_message", msg)
                                     if cb is not None and hasattr(bot, "dispatch"):
+                                        try:
+                                            # Normalize callback payload for libraries that use callback_data
+                                            if getattr(cb, "data", None) in (None, ""):
+                                                alt = getattr(cb, "callback_data", None) or getattr(cb, "payload", None)
+                                                if alt:
+                                                    try:
+                                                        object.__setattr__(cb, "data", alt)
+                                                    except Exception:
+                                                        try:
+                                                            cb.data = alt
+                                                        except Exception:
+                                                            pass
+                                        except Exception:
+                                            pass
                                         bot.dispatch("callback", cb)
                                         bot.dispatch("on_callback", cb)
                             except Exception:

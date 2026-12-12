@@ -249,28 +249,86 @@ class ChannelRewards:
             return int(datetime.now(timezone.utc).timestamp())
 
     async def _pay_player(self, pid: int, kind: str, amount: float, item_code: str | None, reason: str) -> None:
+        """Credit money to treasury or equipment to inventory so it is spendable in-game."""
         kind = (kind or "").lower()
         amount = float(amount)
         if amount <= 0:
             raise ChannelRewardError("مقدار جایزه نامعتبر است.")
+        pid = int(pid)
         code = None
         try:
-            code = await self.g.resolve_country_for_player(int(pid))
+            code = await self.g.resolve_country_for_player(pid)
         except Exception:
             code = None
         if not code:
-            p = await self.db.fetchrow("SELECT country_code FROM ng_players WHERE player_id=$1", (int(pid),))
-            code = (p or {}).get("country_code")
+            try:
+                p = await self.db.fetchrow(
+                    "SELECT country_code FROM ng_players WHERE player_id=$1",
+                    (pid,),
+                )
+                code = (p or {}).get("country_code")
+            except Exception:
+                code = None
+        if code:
+            code = str(code).strip().upper()
         if kind == "money":
             if not code:
-                raise ChannelRewardError("برای دریافت پول باید کشور داشته باشید.")
-            await self.g.adjust_treasury(code, amount, actor=0, reason=reason)
+                raise ChannelRewardError(
+                    "برای دریافت پول باید کشور فعال داشته باشید. اول از منوی ربات کشور بگیرید."
+                )
+            # Prefer Game.adjust_treasury (ledger + spendable balance)
+            if hasattr(self.g, "adjust_treasury"):
+                await self.g.adjust_treasury(
+                    code, amount, actor=0, reason=str(reason)[:120], allow_negative=False
+                )
+            else:
+                row = await self.db.fetchrow(
+                    "SELECT treasury FROM ng_countries WHERE country_code=$1",
+                    (code,),
+                )
+                if not row:
+                    raise ChannelRewardError("کشور یافت نشد.")
+                await self.db.execute(
+                    "UPDATE ng_countries SET treasury=COALESCE(treasury,0)+$1 WHERE country_code=$2",
+                    (amount, code),
+                )
+            try:
+                await self.g.admin_log(0, "channel_reward_money", f"pid={pid} {code} +{amount} {reason}")
+            except Exception:
+                pass
             return
-        # equipment / atom
-        item = item_code or ATOM_ITEM
+        # equipment / atom — real inventory row used by shop/war systems
+        item = (item_code or ATOM_ITEM or "nuke_bomb").strip()
         if not code:
-            raise ChannelRewardError("برای دریافت تجهیزات باید کشور داشته باشید.")
-        await self.g.add_inventory(code, item, amount)
+            raise ChannelRewardError(
+                "برای دریافت تجهیزات باید کشور فعال داشته باشید. اول از منوی ربات کشور بگیرید."
+            )
+        if hasattr(self.g, "add_inventory"):
+            await self.g.add_inventory(code, item, amount)
+        else:
+            inv = await self.db.fetchrow(
+                "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code=$2",
+                (code, item),
+            )
+            if inv:
+                await self.db.execute(
+                    "UPDATE ng_inventory SET quantity=COALESCE(quantity,0)+$1 WHERE country_code=$2 AND item_code=$3",
+                    (amount, code, item),
+                )
+            else:
+                await self.db.execute(
+                    "INSERT INTO ng_inventory (country_code, item_code, quantity) VALUES ($1,$2,$3)",
+                    (code, item, amount),
+                )
+        try:
+            if hasattr(self.g, "recalc_income"):
+                await self.g.recalc_income(code)
+        except Exception:
+            pass
+        try:
+            await self.g.admin_log(0, "channel_reward_item", f"pid={pid} {code} {item}+{amount} {reason}")
+        except Exception:
+            pass
 
     # ---- Giveaways ----
     async def create_giveaway(
@@ -342,12 +400,9 @@ class ChannelRewards:
         await self.ensure_schema()
         pid = int(pid)
         gid = int(giveaway_id)
-        # atomic claim
+
         async with self.db.transaction() as tx:
-            row = await tx.fetchrow(
-                "SELECT * FROM ng_channel_giveaways WHERE id=$1",
-                (gid,),
-            )
+            row = await tx.fetchrow("SELECT * FROM ng_channel_giveaways WHERE id=$1", (gid,))
             if not row:
                 raise ChannelRewardError("جایزه یافت نشد.")
             if (row.get("status") or "") != STATUS_ACTIVE:
@@ -361,7 +416,6 @@ class ChannelRewards:
             )
             if exists:
                 raise ChannelRewardError("شما قبلاً جایزه خود را دریافت کرده‌اید!")
-            # lock-ish: decrement only if remaining still > 0
             await tx.execute(
                 """
                 UPDATE ng_channel_giveaways
@@ -373,7 +427,6 @@ class ChannelRewards:
                 (self._now(), gid),
             )
             check = await tx.fetchrow("SELECT remaining FROM ng_channel_giveaways WHERE id=$1", (gid,))
-            # verify we actually claimed a slot: remaining should be less than before
             if not check or int(check.get("remaining") or 0) >= rem:
                 raise ChannelRewardError("متأسفانه ظرفیت جایزه تمام شده است!")
             await tx.execute(
@@ -383,26 +436,43 @@ class ChannelRewards:
                 """,
                 (gid, pid, self._now()),
             )
-            kind = row.get("kind")
+            kind = (row.get("kind") or "").lower()
             amount = float(row.get("amount") or 0)
             item = row.get("item_code")
-        # pay outside of failed path - if pay fails, try to not leave orphan claim without goods
+
+        # Pay after reserved claim (spendable treasury / inventory)
         try:
             await self._pay_player(pid, kind, amount, item, reason=f"channel_giveaway:{gid}")
         except Exception as e:
-            log.exception("giveaway pay failed pid=%s gid=%s", pid, gid)
+            # rollback claim + capacity so user can retry
+            try:
+                await self.db.execute(
+                    "DELETE FROM ng_channel_giveaway_claims WHERE giveaway_id=$1 AND player_id=$2",
+                    (gid, pid),
+                )
+                await self.db.execute(
+                    """
+                    UPDATE ng_channel_giveaways
+                    SET remaining = remaining + 1,
+                        status = 'active',
+                        completed_at = NULL
+                    WHERE id=$1
+                    """,
+                    (gid,),
+                )
+            except Exception:
+                log.exception("rollback giveaway claim")
             raise ChannelRewardError(str(e) or "پرداخت جایزه ناموفق بود.") from e
 
-        # refresh message
         try:
-            row2 = await self.db.fetchrow("SELECT * FROM ng_channel_giveaways WHERE id=$1", (gid,))
-            if row2:
+            row3 = await self.db.fetchrow("SELECT * FROM ng_channel_giveaways WHERE id=$1", (gid,))
+            if row3:
                 kb = kb_factory(gid) if kb_factory else None
                 await self._edit_channel(
                     bot,
-                    str(row2.get("channel_id") or ""),
-                    str(row2.get("message_id") or ""),
-                    self.giveaway_text(dict(row2)),
+                    str(row3.get("channel_id") or ""),
+                    str(row3.get("message_id") or ""),
+                    self.giveaway_text(dict(row3)),
                     kb,
                 )
         except Exception:
@@ -410,7 +480,6 @@ class ChannelRewards:
         label = self.prize_label(kind, amount, item)
         return f"✅ جایزه دریافت شد: {label}"
 
-    # ---- Raffles ----
     async def create_raffle(
         self,
         owner_pid: int,
