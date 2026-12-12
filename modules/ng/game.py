@@ -141,6 +141,7 @@ class Game:
             "ALTER TABLE world_meta ADD COLUMN log_group_id TEXT",
             "ALTER TABLE world_meta ADD COLUMN hardcore_mode INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE ng_countries ADD COLUMN income_cut DOUBLE PRECISION NOT NULL DEFAULT 0",
+            "ALTER TABLE ng_countries ADD COLUMN newbie_shield_until TEXT",
             """CREATE TABLE IF NOT EXISTS ng_user_pending (
                 player_id BIGINT PRIMARY KEY,
                 kind TEXT NOT NULL,
@@ -1277,6 +1278,16 @@ class Game:
                 )
             except Exception:
                 log.exception("set base_daily_income on claim")
+        # 10-minute newbie shield: no attacks in or out
+        try:
+            await self.ensure_newbie_shield_column()
+            shield_until = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+            await self.db.execute(
+                "UPDATE ng_countries SET newbie_shield_until=$1 WHERE country_code=$2",
+                (shield_until, code),
+            )
+        except Exception:
+            log.exception("set newbie shield on claim")
         await self.log_activity("claim", f"انتخاب کشور {await self.country_name_only(code)}", code, pid)
         try:
             if getattr(self, "paid_shop", None):
@@ -1911,6 +1922,15 @@ class Game:
     async def market_buy(self, listing_id: int, buyer: str, pid: int) -> str:
         L0 = await self.db.fetchrow("SELECT * FROM ng_market WHERE id=$1 AND active=1", (listing_id,))
         if L0:
+            # 24h anti-nuke shop limit also applies to free market
+            try:
+                ic0 = str(L0.get("item_code") or "")
+                if ic0 == "d_nuke_shield":
+                    await self.assert_can_buy_nuke_shield(buyer, float(L0.get("quantity") or 1))
+            except GameError:
+                raise
+            except Exception:
+                log.exception("market_buy nuke shield limit")
             try:
                 blocked = await self.control.is_trade_blocked(buyer, L0["seller_country"], L0["item_code"])
                 if blocked:
@@ -1960,6 +1980,33 @@ class Game:
                     (buyer, L["item_code"], qty),
                 )
         await self.log_activity("buy", f"خرید بازار #{listing_id}", buyer, pid)
+        try:
+            if str((L0 or {}).get("item_code") or "") == "d_nuke_shield":
+                # apply same 24h + duration rules as shop
+                qty = float((L0 or {}).get("quantity") or 1)
+                if hasattr(self, "register_nuke_shield_purchase"):
+                    await self.register_nuke_shield_purchase(buyer, qty)
+                else:
+                    await self.ensure_nuke_shield_meta()
+                    now = datetime.now(timezone.utc)
+                    exp = (now + timedelta(hours=12)).isoformat()
+                    last = now.isoformat()
+                    row = await self.db.fetchrow(
+                        "SELECT country_code FROM ng_nuke_shield_meta WHERE country_code=$1",
+                        (buyer,),
+                    )
+                    if row:
+                        await self.db.execute(
+                            "UPDATE ng_nuke_shield_meta SET expires_at=$1, last_buy_at=$2 WHERE country_code=$3",
+                            (exp, last, buyer),
+                        )
+                    else:
+                        await self.db.execute(
+                            "INSERT INTO ng_nuke_shield_meta (country_code, expires_at, last_buy_at) VALUES ($1,$2,$3)",
+                            (buyer, exp, last),
+                        )
+        except Exception:
+            log.exception("market buy shield meta")
         return f"✅ خرید بازار انجام شد. مبلغ {int(cost):,}"
 
     # ---------- aid ----------
@@ -3353,9 +3400,78 @@ class Game:
             })
         return total, units
 
+
+    async def ensure_newbie_shield_column(self) -> None:
+        try:
+            await self.db.execute(
+                "ALTER TABLE ng_countries ADD COLUMN IF NOT EXISTS newbie_shield_until TEXT"
+            )
+        except Exception:
+            try:
+                await self.db.execute(
+                    "ALTER TABLE ng_countries ADD COLUMN newbie_shield_until TEXT"
+                )
+            except Exception:
+                pass
+
+    def _parse_iso_dt(self, raw) -> datetime | None:
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+        except Exception:
+            return None
+
+    async def newbie_shield_remaining_sec(self, code: str) -> int:
+        """Seconds left on post-claim shield; 0 if none."""
+        if not code:
+            return 0
+        try:
+            await self.ensure_newbie_shield_column()
+        except Exception:
+            pass
+        row = await self.db.fetchrow(
+            "SELECT newbie_shield_until FROM ng_countries WHERE country_code=$1",
+            (str(code).upper(),),
+        )
+        dt = self._parse_iso_dt((row or {}).get("newbie_shield_until"))
+        if not dt:
+            return 0
+        left = int((dt - datetime.now(timezone.utc)).total_seconds())
+        return max(0, left)
+
+    async def assert_combat_allowed(self, *codes: str) -> None:
+        """Block attack/nuke if any side still has newbie shield."""
+        for code in codes:
+            if not code:
+                continue
+            left = await self.newbie_shield_remaining_sec(code)
+            if left <= 0:
+                continue
+            mins = max(1, (left + 59) // 60)
+            name = code
+            try:
+                name = await self.country_name_only(code)
+            except Exception:
+                pass
+            raise GameError(
+                f"🛡 «{name}» هنوز شیلد تازه‌وارد دارد ({mins} دقیقه باقی‌مانده). "
+                f"تا پایان شیلد نه حمله می‌کند و نه مورد حمله قرار می‌گیرد."
+            )
+
     async def can_attack(self, code: str, kind: str | None = None) -> tuple[bool, str]:
         if self.is_un_country(code):
             return True, ""
+        try:
+            left = await self.newbie_shield_remaining_sec(code)
+            if left > 0:
+                mins = max(1, (left + 59) // 60)
+                return False, f"🛡 شیلد تازه‌وارد فعال است ({mins} دقیقه). تا پایان شیلد نمی‌توانید حمله کنید."
+        except Exception:
+            log.exception("newbie shield can_attack")
         # Anonymous hacker: no attack cooldown / legendary block; still need equipment
         is_hack = False  # ANON is normal country
         # Legendary locks removed
@@ -3481,6 +3597,25 @@ class Game:
                 raise GameError("هدف یا مالکیت معتبر نیست.")
             if d.get("owner_player_id") is None:
                 raise GameError("کشور هدف بدون بازیکن است.")
+
+            # newbie post-claim shield (attacker & defender)
+            if not free_atk:
+                for side_code, side_label in ((attacker, "شما"), (defender, "هدف")):
+                    try:
+                        raw_sh = (a if side_code == attacker else d).get("newbie_shield_until")
+                    except Exception:
+                        raw_sh = None
+                    dt_sh = self._parse_iso_dt(raw_sh)
+                    if dt_sh and dt_sh > datetime.now(timezone.utc):
+                        left = int((dt_sh - datetime.now(timezone.utc)).total_seconds())
+                        mins = max(1, (left + 59) // 60)
+                        if side_code == attacker:
+                            raise GameError(
+                                f"🛡 شیلد تازه‌وارد دارید ({mins} دقیقه). تا پایان شیلد نمی‌توانید حمله کنید."
+                            )
+                        raise GameError(
+                            f"🛡 کشور هدف شیلد تازه‌وارد دارد ({mins} دقیقه). فعلاً قابل حمله نیست."
+                        )
 
             # cooldown inside transaction
             ws = await tx.fetchrow("SELECT * FROM ng_war_state WHERE country_code=$1", (attacker,))
@@ -5969,6 +6104,15 @@ class Game:
         if dbl:
             hp_line += " ×۲"
         dbl_line = "جان ۲ برابر: فعال ✅" if dbl else "جان ۲ برابر: غیرفعال"
+        shield_line = None
+        try:
+            left_sh = await self.newbie_shield_remaining_sec(code)
+            if left_sh > 0:
+                mins = max(1, (left_sh + 59) // 60)
+                secs = left_sh % 60
+                shield_line = f"🛡 شیلد تازه‌وارد: فعال — {mins} دقیقه و {secs} ثانیه (نه حمله می‌کنید، نه مورد حمله قرار می‌گیرید)"
+        except Exception:
+            shield_line = None
         parts = [
             f"{c.get('flag') or ''} {c['name_fa']}",
             f"👑 رهبر: {c['leader_fa']} ({c['leader_title_fa']})",
@@ -5983,6 +6127,8 @@ class Game:
             f"☢ {npt}",
             f"بازیکن: {'دارد' if c.get('owner_player_id') else 'آزاد'}",
         ]
+        if shield_line:
+            parts.insert(5, shield_line)
         try:
             from modules.ng.oil_resource import get_stock, daily_production_from_inventory
             stock = await get_stock(self.db, code)
@@ -8416,6 +8562,8 @@ class Game:
         free_atk = un_atk or hack_atk
         if self.is_hidden_country(defender) or self.is_hidden_country(attacker):
             raise GameError("کشورهای تیم مدیریت هدف حمله عمومی نیستند.")
+        if not free_atk:
+            await self.assert_combat_allowed(attacker, defender)
         # Legendary system removed — no immunity / lock checks
         """Abstract nuclear strike: consumes 1 bomb, deals 25-35% max_hp damage."""
         meta = await self.db.fetchrow("SELECT * FROM world_meta WHERE id=1")

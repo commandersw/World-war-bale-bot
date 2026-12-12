@@ -4561,7 +4561,15 @@ def register_handlers(bot, app_ctx: dict):
                     if False and str((c or {}).get("country_code") or "").upper() == HACKER_CODE:
                         pass
                     else:
-                        await out("✅ کشور ثبت شد" + chr(10) + chr(10) + await game.country_card(c["country_code"]))
+                        await out(
+                            "✅ کشور با موفقیت انتخاب شد."
+                            + chr(10) + chr(10)
+                            + "🛡 شیلد تازه‌وارد برای ۱۰ دقیقه فعال شد."
+                            + chr(10)
+                            + "در این مدت نه می‌توانید به دیگران حمله کنید و نه مورد حمله قرار می‌گیرید."
+                            + chr(10) + chr(10)
+                            + await game.country_card(c["country_code"])
+                        )
                 except GameError as e:
                     await out(f"❌ {e}")
                 except Exception as e:
