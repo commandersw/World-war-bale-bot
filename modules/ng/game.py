@@ -5784,8 +5784,7 @@ class Game:
         return chr(10).join(lines)
 
     async def admin_give_to_player(self, actor: int, target_pid: int, amount: float) -> str:
-        if not self.is_owner(actor):
-            raise GameError("مجاز نیستید")
+        await self.assert_staff_perm(actor, "players.money")
         amount = float(amount)
         if amount <= 0:
             raise GameError("برای افزودن، مبلغ باید مثبت باشد")
@@ -9359,13 +9358,12 @@ class Game:
         hp: float | str,
         max_hp: float | None = None,
     ) -> str:
-        """Owner set HP/max without upper limit.
+        """Staff/owner set HP/max. Caps apply by rank except owner/creator.
 
-        Preferred owner chat format: "300/1000" or "4000/4000".
+        Preferred chat format: "300/1000" or "4000/4000".
         Single number still works (max raised if needed).
         """
-        if not self.is_owner(actor):
-            raise GameError("مجاز نیستید")
+        await self.assert_staff_perm(actor, "players.hp")
         code = await self.resolve_country_for_player(int(target_player_id))
         if not code:
             raise GameError("این بازیکن کشور فعالی ندارد")
@@ -9411,6 +9409,28 @@ class Game:
         if hp > new_max:
             new_max = hp
 
+        # Rank caps (owners unlimited)
+        try:
+            if not self.is_owner(int(actor)):
+                adm = getattr(self, "admin_sys", None)
+                if adm is None:
+                    from modules.ng.admin_system import AdminSystem
+                    adm = AdminSystem(self.db, self)
+                    self.admin_sys = adm
+                rank = (await adm.get_rank(int(actor)) or "").lower()
+                from modules.ng.admin_system import HP_SET_CAPS
+                cap = HP_SET_CAPS.get(rank, 1000)
+                if cap is not None and float(hp) > float(cap):
+                    raise GameError(f"سقف HP رنک شما {int(cap)} است.")
+                if cap is not None and float(new_max) > float(cap):
+                    new_max = float(cap)
+                    if hp > new_max:
+                        hp = new_max
+        except GameError:
+            raise
+        except Exception:
+            log.exception("hp rank cap")
+
         await self.db.execute(
             "UPDATE ng_countries SET hp=$1, max_hp=$2, is_destroyed=0 WHERE country_code=$3",
             (hp, new_max, code),
@@ -9436,8 +9456,12 @@ class Game:
         return f"✅ وضعیت NPT برای {code} به {'عضو' if member else 'غیرعضو'} تغییر کرد."
 
     async def admin_take_money(self, actor: int, code: str, amount: float, reason: str = "برداشت مالک") -> str:
-        if not self.is_owner(actor):
-            raise GameError("مجاز نیستید")
+        # money ops: owner OR staff with players.money / mass handled elsewhere
+        try:
+            await self.assert_staff_perm(actor, "players.money")
+        except GameError:
+            if not self.is_owner(actor):
+                raise
         amount = float(amount)
         if amount <= 0:
             raise GameError("مبلغ نامعتبر")
@@ -9445,9 +9469,8 @@ class Game:
         return f"✅ {int(amount):,} از {res['name_fa']} کسر شد. موجودی جدید: {int(res['after']):,}"
 
     async def admin_tax_user(self, actor: int, code: str, amount: float) -> str:
-        """Tax one country into UN treasury."""
-        if not self.is_owner(actor):
-            raise GameError("مجاز نیستید")
+        """Tax one country into UN treasury (staff with players.tax)."""
+        await self.assert_staff_perm(actor, "players.tax")
         amount = float(amount)
         if amount <= 0:
             raise GameError("مبلغ نامعتبر")

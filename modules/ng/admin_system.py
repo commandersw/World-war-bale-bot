@@ -14,6 +14,17 @@ log = logging.getLogger(__name__)
 TEHRAN = ZoneInfo("Asia/Tehran")
 
 # ── Ranks (ordered low → high) ──────────────────────────────────────────
+RANK_ALIASES = {
+    "owner": "creator",
+    "مالک": "creator",
+    "co-owner": "co_leader",
+    "coleader": "co_leader",
+    "co_owner": "co_leader",
+    "adminmanager": "admin_manager",
+    "helpermanager": "helper_manager",
+    "mod": "moderator",
+}
+
 RANK_ORDER = [
     "helper",
     "helper_manager",
@@ -76,7 +87,7 @@ _PERMS: dict[str, set[str]] = {
     # admin_manager+
     "players.reset": {"admin_manager", "co_leader", "manager", "director", "creator"},
     "mass.money": {"admin_manager", "co_leader", "manager", "director", "creator"},
-    "mass.hp": {"admin_manager", "co_leader", "manager", "director", "creator"},
+    "mass.hp": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
     "staff.add_admin": {"admin_manager", "co_leader", "manager", "director", "creator"},
     # co_leader+
     "world.reset": {"co_leader", "manager", "director", "creator"},
@@ -203,11 +214,23 @@ def has_perm(rank: str | None, perm: str) -> bool:
     if not rank:
         return False
     rank = str(rank).lower().strip().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "owner": "creator",
+        "mod": "moderator",
+        "mods": "moderator",
+        "مدراتور": "moderator",
+        "moderator_manager": "admin_manager",
+        "adminmanager": "admin_manager",
+        "helpermanager": "helper_manager",
+        "helper_mgr": "helper_manager",
+        "coleader": "co_leader",
+        "coowner": "co_leader",
+        "co_owner": "co_leader",
+        "co-leader": "co_leader",
+    }
+    rank = aliases.get(rank, rank)
     if rank in ("creator", "owner"):
         return True
-    # aliases
-    if rank in ("mod", "mods", "مدراتور"):
-        rank = "moderator"
     allowed = _PERMS.get(perm)
     if not allowed:
         return False
