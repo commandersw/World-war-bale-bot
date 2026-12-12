@@ -520,7 +520,7 @@ class ChannelRewards:
                 )
         except Exception:
             log.exception("raffle edit message")
-        return "شما با موفقیت در قرعه‌کشی ثبت‌نام شدید! ✅"
+        return "شما به لیست اعضا اضافه شدید ✅ صبور باشید تا قرعه‌کشی به اتمام برسد."
 
     async def list_active_raffles(self) -> list[dict]:
         await self.ensure_schema()
@@ -622,32 +622,52 @@ class ChannelRewards:
                 log.exception("raffle pay")
                 raise ChannelRewardError(f"برنده انتخاب شد ولی پرداخت ناموفق بود: {e}") from e
 
-        # announce
+        # Dramatic countdown announce in channel
         ch = str(row.get("channel_id") or DEFAULT_CHANNEL)
-        if int(row.get("teaser_sent") or 0) != 1:
-            try:
-                await self._send_channel(
-                    bot,
-                    ch,
-                    "🏆 برنده خوش‌شانس این دور از قرعه‌کشی جنگ جهانی ما کسی نیست جز...",
-                )
-                await self.db.execute(
-                    "UPDATE ng_channel_raffles SET teaser_sent=1 WHERE id=$1",
-                    (rid,),
-                )
-            except Exception as e:
-                log.warning("raffle teaser: %s", e)
-
-        await asyncio.sleep(10)
-
         prize = self.prize_label(row.get("kind") or "", float(row.get("amount") or 0), row.get("item_code"))
-        final = (
-            f"🏆 آقای/خانم {winner_name}\n\n"
-            f"او برنده {prize} شد!\n\n"
-            f"قرعه‌کشی به پایان رسید. 🎉"
-        )
-        if int((await self.get_raffle(rid) or {}).get("result_announced") or 0) != 1:
+        row_now = await self.get_raffle(rid) or dict(row)
+
+        if int(row_now.get("result_announced") or 0) != 1:
             try:
+                if int(row_now.get("teaser_sent") or 0) != 1:
+                    await self._send_channel(
+                        bot,
+                        ch,
+                        "🎯 آماده‌اید ببینیم برنده خوش‌شانس این دور از قرعه‌کشی کیه؟ 🎲✨",
+                    )
+                    await self.db.execute(
+                        "UPDATE ng_channel_raffles SET teaser_sent=1 WHERE id=$1",
+                        (rid,),
+                    )
+                    await asyncio.sleep(3)
+                    await self._send_channel(bot, ch, "3️⃣")
+                    await asyncio.sleep(1)
+                    await self._send_channel(bot, ch, "2️⃣")
+                    await asyncio.sleep(2)
+                    await self._send_channel(bot, ch, "1️⃣")
+                    await asyncio.sleep(3)
+                    await self._send_channel(bot, ch, "🔥🔥🔥")
+                    await asyncio.sleep(5)
+
+                final = (
+                    f"🏆 آقای/خانم «{winner_name}»\n\n"
+                    f"🎉 برنده خوش‌شانس این دور از قرعه‌کشی ما بودند!\n"
+                    f"🎁 جایزه: {prize}\n\n"
+                    f"امیدواریم دفعات بعدی شما برنده باشید! 🍀\n"
+                    f"قرعه‌کشی به پایان رسید."
+                ).replace("\\n", chr(10))
+                # fix - use real newlines
+                final = (
+                    f"🏆 آقای/خانم «{winner_name}»"
+                    + chr(10) + chr(10)
+                    + "🎉 برنده خوش‌شانس این دور از قرعه‌کشی ما بودند!"
+                    + chr(10)
+                    + f"🎁 جایزه: {prize}"
+                    + chr(10) + chr(10)
+                    + "امیدواریم دفعات بعدی شما برنده باشید! 🍀"
+                    + chr(10)
+                    + "قرعه‌کشی به پایان رسید."
+                )
                 await self._send_channel(bot, ch, final)
                 await self.db.execute(
                     "UPDATE ng_channel_raffles SET result_announced=1 WHERE id=$1",

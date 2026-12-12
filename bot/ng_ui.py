@@ -3243,48 +3243,119 @@ def register_handlers(bot, app_ctx: dict):
                         pass
                     return
 
-            try:
-                if hasattr(cq, "answer"):
-                    await cq.answer(text="⏳", show_alert=False)
-            except Exception:
-                pass
-
-
-
-
-            # Channel giveaway / raffle callbacks (public channel buttons)
+            # Channel giveaway / raffle — MUST answer callback once (before generic ⏳)
             if data.startswith("ng:cgive:claim:") or data.startswith("ng:craft:join:"):
                 from modules.ng.channel_rewards import ChannelRewardError
+                alert = "خطا در پردازش. بعداً تلاش کنید."
+                ok_join = False
+                is_raffle = data.startswith("ng:craft:join:")
                 try:
+                    try:
+                        await ensure(pid)
+                    except Exception:
+                        pass
                     if data.startswith("ng:cgive:claim:"):
                         gid = int(data.split(":")[-1])
                         def _gkb(i):
                             return ik([[("🎁 گرفتن جایزه", f"ng:cgive:claim:{i}", "success")]])
-                        msg_txt = await game.channel_rewards.claim_giveaway(pid, gid, bot=bot, kb_factory=_gkb)
+                        alert = await game.channel_rewards.claim_giveaway(pid, gid, bot=bot, kb_factory=_gkb)
+                        ok_join = True
+                        # refresh source message text if still active
+                        try:
+                            row = await game.db.fetchrow("SELECT * FROM ng_channel_giveaways WHERE id=$1", (gid,))
+                            if row and getattr(cq, "message", None) is not None:
+                                body = game.channel_rewards.giveaway_text(dict(row))
+                                kb = _gkb(gid) if (row.get("status") == "active" and int(row.get("remaining") or 0) > 0) else None
+                                msgm = cq.message
+                                for attr in ("edit_text", "edit", "edit_message_text"):
+                                    fn = getattr(msgm, attr, None)
+                                    if callable(fn):
+                                        try:
+                                            if kb is not None:
+                                                await fn(body, components=kb)
+                                            else:
+                                                await fn(body)
+                                            break
+                                        except TypeError:
+                                            try:
+                                                await fn(body)
+                                                break
+                                            except Exception:
+                                                pass
+                                        except Exception:
+                                            pass
+                        except Exception:
+                            log.exception("cgive local edit")
                     else:
                         rid = int(data.split(":")[-1])
                         def _rkb(i):
                             return ik([[("🎲 شرکت در قرعه‌کشی", f"ng:craft:join:{i}", "success")]])
-                        msg_txt = await game.channel_rewards.join_raffle(pid, rid, bot=bot, kb_factory=_rkb)
-                    try:
-                        if hasattr(cq, "answer"):
-                            await cq.answer(text=str(msg_txt)[:180], show_alert=True)
-                    except Exception:
-                        pass
+                        alert = await game.channel_rewards.join_raffle(pid, rid, bot=bot, kb_factory=_rkb)
+                        ok_join = True
+                        try:
+                            row = await game.db.fetchrow("SELECT * FROM ng_channel_raffles WHERE id=$1", (rid,))
+                            if row and getattr(cq, "message", None) is not None:
+                                body = game.channel_rewards.raffle_text(dict(row))
+                                kb = _rkb(rid) if (row.get("status") == "active") else None
+                                msgm = cq.message
+                                for attr in ("edit_text", "edit", "edit_message_text"):
+                                    fn = getattr(msgm, attr, None)
+                                    if callable(fn):
+                                        try:
+                                            if kb is not None:
+                                                await fn(body, components=kb)
+                                            else:
+                                                await fn(body)
+                                            break
+                                        except TypeError:
+                                            try:
+                                                await fn(body)
+                                                break
+                                            except Exception:
+                                                pass
+                                        except Exception:
+                                            pass
+                        except Exception:
+                            log.exception("craft local edit")
                 except ChannelRewardError as e:
-                    try:
-                        if hasattr(cq, "answer"):
-                            await cq.answer(text=str(e)[:180], show_alert=True)
-                    except Exception:
-                        pass
+                    alert = str(e)
+                    ok_join = False
                 except Exception:
                     log.exception("channel reward claim/join")
+                    alert = "خطا در پردازش. بعداً تلاش کنید."
+                    ok_join = False
+                answered = False
+                for kwargs in (
+                    {"text": str(alert)[:180], "show_alert": True},
+                    {"text": str(alert)[:180]},
+                    {},
+                ):
                     try:
-                        if hasattr(cq, "answer"):
-                            await cq.answer(text="خطا در پردازش. بعداً تلاش کنید.", show_alert=True)
+                        ans = getattr(cq, "answer", None)
+                        if not callable(ans):
+                            break
+                        r = ans(**kwargs) if kwargs else ans()
+                        if hasattr(r, "__await__"):
+                            await r
+                        answered = True
+                        break
+                    except TypeError:
+                        continue
+                    except Exception:
+                        continue
+                if not answered:
+                    try:
+                        await bot.send_message(int(pid), str(alert)[:3500])
                     except Exception:
                         pass
                 return
+
+            try:
+                if hasattr(cq, "answer"):
+                    await cq.answer(text="⏳", show_alert=False)
+
+            except Exception:
+                pass
 
             # 30s menu timeout for interactive ng: menus
             try:
